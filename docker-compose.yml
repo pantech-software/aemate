@@ -9,29 +9,17 @@ services:
     networks:
       - internal
   api:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
-    env_file: ./.env
+    env_file: ./backend/.env
     environment:
       MONGODB_URI: mongodb://mongodb:27017/ae_global_attendance
-      FACE_API_URL: http://biometric:8000
     depends_on:
       - mongodb
     ports:
       - "5000:5000"
-    networks:
-      - internal
-  biometric:
-    build: ./biometric
-    restart: unless-stopped
-    environment:
-      FACE_API_KEY: ${FACE_API_KEY}
-      FACE_MATCH_THRESHOLD: ${FACE_MATCH_THRESHOLD:-0.72}
-      LIVENESS_THRESHOLD: ${LIVENESS_THRESHOLD:-0.80}
-      FACE_MODEL_VERSION: ${FACE_MODEL_VERSION:-insightface-buffalo_l}
-      LIVENESS_MODEL_VERSION: ${LIVENESS_MODEL_VERSION:-minifasnetv2-se-facenox}
-    expose:
-      - "8000"
     networks:
       - internal
 volumes:
