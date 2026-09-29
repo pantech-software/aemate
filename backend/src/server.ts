@@ -1,0 +1,57 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { connectDatabase } from './db.js';
+import { env } from './config/env.js';
+import { Office, User } from './models.js';
+import { hashPassword } from './security.js';
+import crypto from 'node:crypto';
+import routes from './routes.js';
+
+async function ensureSingleAdmin() {
+  const admin = await User.findOne({ role: 'ADMIN' });
+  if (!admin) {
+    await User.create({ loginId: env.ADMIN_LOGIN_ID, passwordHash: await hashPassword(env.ADMIN_PASSWORD ?? crypto.randomUUID()), role: 'ADMIN', status: 'ACTIVE', mustChangePassword: false });
+  } else if (admin.loginId !== env.ADMIN_LOGIN_ID) {
+    throw new Error('Admin invariant violated: configured admin login does not match the existing admin account');
+  }
+  const extraAdmins = await User.countDocuments({ role: 'ADMIN' });
+  if (extraAdmins > 1) throw new Error('Admin invariant violated: more than one admin account exists');
+}
+
+async function ensureDefaultOffice() {
+  const activeOffice = await Office.findOne({ status: 'ACTIVE' });
+  if (!activeOffice) console.log('No active office configured. An admin must capture and save the real office GPS location.');
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use(helmet());
+app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
+app.use(express.json({ limit: '1mb' }));
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
+app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'ae-global-api' }));
+app.use('/api', routes);
+app.use((error: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const requestId = crypto.randomUUID();
+  const status = Number(error?.status) || (error?.code === 11000 ? 409 : 500);
+  console.error('[API_ERROR]', JSON.stringify({ requestId, method: req.method, path: req.originalUrl, status, code: error?.code, message: error?.message, details: error?.details, stack: error?.stack }));
+  res.setHeader('x-request-id', requestId);
+  res.status(status).json({ error: status === 500 ? 'Internal server error' : (error.code ?? error.message), ...(error.details ? { details: error.details } : {}), requestId });
+});
+
+if (process.env.NODE_ENV !== 'test') {
+  connectDatabase().then(ensureSingleAdmin).then(ensureDefaultOffice).then(() => {
+    const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}`));
+    server.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EADDRINUSE') {
+        console.error(`Port ${env.PORT} is already in use. Stop the existing AE Global API process or choose another PORT.`);
+      } else {
+        console.error('AE Global API failed to start:', error);
+      }
+      process.exit(1);
+    });
+  }).catch((error) => { console.error(error); process.exit(1); });
+}
+export default app;

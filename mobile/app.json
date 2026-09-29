@@ -1,0 +1,1 @@
+{"expo":{"name":"AE Global Attendance","slug":"ae-global-attendance","version":"0.1.0","orientation":"portrait","plugins":["expo-camera","expo-location"],"android":{"permissions":["CAMERA","ACCESS_FINE_LOCATION"]}}}
