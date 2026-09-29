@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { employeeCreateSchema, loginSchema, employeeLoginSchema, changePasswordSchema, coordinatesSchema, officeSchema, shiftSchema } from '@ae-global/shared';
+import { employeeCreateSchema, loginSchema, employeeLoginSchema, changePasswordSchema, coordinatesSchema, officeSchema, shiftSchema } from './shared.js';
 import { Attendance, AttendanceEvent, BiometricAttempt, Employee, FaceProfile, LocationEvent, Office, Shift, User } from './models.js';
 import { audit, requireAdmin, requireAuth, requireEmployee } from './middleware.js';
 import { hashPassword, signAccessToken, signRefreshToken, verifyPassword, verifyRefreshToken } from './security.js';
