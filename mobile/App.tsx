@@ -3,7 +3,8 @@ import { Alert, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-na
 import * as Location from 'expo-location';
 import * as SecureStore from 'expo-secure-store';
 
-const API = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:5000/api';
+// Android emulator reaches the host machine through 10.0.2.2; production uses EXPO_PUBLIC_API_URL.
+const API = (process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:5000/api').replace(/\/$/, '');
 export default function App(){ const [employeeId,setEmployeeId]=useState('AE121'); const [loggedIn,setLoggedIn]=useState(false); const [status,setStatus]=useState('Ready'); const [today,setToday]=useState<any>();
  async function login(){const r=await fetch(`${API}/auth/employee/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({loginId:employeeId.toUpperCase()})});const b=await r.json();if(!r.ok)return Alert.alert('Login failed',b.error);await SecureStore.setItemAsync('ae-access-token',b.accessToken);setLoggedIn(true)}
  async function punch(type:'PUNCH_IN'|'PUNCH_OUT'){setStatus('Requesting high-accuracy location…');const p=await Location.requestForegroundPermissionsAsync();if(!p.granted)return setStatus('Location permission is required.');const loc=await Location.getCurrentPositionAsync({accuracy:Location.Accuracy.Highest});setStatus('Camera/liveness verification required before submit.');Alert.alert('Camera verification', 'Connect your configured biometric provider to complete this production flow.');void type;void loc}

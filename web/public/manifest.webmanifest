@@ -1,0 +1,12 @@
+{
+  "name": "AE Global Attendance",
+  "short_name": "AE Attendance",
+  "description": "AE Global employee attendance",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f7fb",
+  "theme_color": "#2468db",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
