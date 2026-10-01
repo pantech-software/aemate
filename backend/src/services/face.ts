@@ -42,7 +42,7 @@ class HttpOpenSourceFaceProvider implements FaceVerificationProvider {
   private async call(path: string, body?: unknown) {
     if (!this.configured) { console.error('[FACE_PROVIDER_ERROR]', JSON.stringify({ path, reason: 'provider_not_configured' })); throw providerError('Open-source biometric service is not configured'); }
     let response: Response;
-    try { response = await fetch(`${env.FACE_API_URL}${path}`, { method: body ? 'POST' : 'GET', headers: { ...(env.FACE_API_KEY ? { 'x-biometric-key': env.FACE_API_KEY } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) }); }
+    try { response = await fetch(`${env.FACE_API_URL}${path}`, { method: body ? 'POST' : 'GET', headers: { ...(env.FACE_API_KEY ? { 'x-biometric-key': env.FACE_API_KEY } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(3000) }); }
     catch (error) { console.error('[FACE_PROVIDER_ERROR]', JSON.stringify({ path, reason: 'request_failed', message: error instanceof Error ? error.message : String(error) })); throw providerError('Open-source biometric service is unavailable'); }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
