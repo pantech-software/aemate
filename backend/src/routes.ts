@@ -10,6 +10,7 @@ import { faceProvider, encryptEmbedding, decryptEmbedding } from './services/fac
 import { verifyGeofence } from './services/geolocation.js';
 
 const router = Router();
+router.get('/employee/leaves', requireAuth, requireEmployee, async (req, res, next) => { try { const leaves = await Leave.find({ employeeId: req.auth!.employeeId }).sort({ startDate: -1, createdAt: -1 }).lean(); res.json(leaves); } catch (e) { next(e); } });
 const parse = <T>(schema: z.ZodType<T>, data: unknown) => { const result = schema.safeParse(data); if (!result.success) throw Object.assign(new Error('Validation failed'), { status: 400, details: result.error.flatten() }); return result.data; };
 const validOfficeLocation = (office: any): office is { _id: any; name: string; locationLabel?: string; latitude: number; longitude: number; radiusMeters: number; maxGpsAccuracyMeters?: number } => office && Number.isFinite(office.latitude) && office.latitude >= -90 && office.latitude <= 90 && Number.isFinite(office.longitude) && office.longitude >= -180 && office.longitude <= 180 && Number.isFinite(office.radiusMeters) && office.radiusMeters > 0 && Number.isFinite(office.maxGpsAccuracyMeters ?? env.MAX_GPS_ACCURACY_METERS) && (office.maxGpsAccuracyMeters ?? env.MAX_GPS_ACCURACY_METERS) > 0;
 
