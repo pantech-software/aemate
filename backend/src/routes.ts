@@ -65,7 +65,7 @@ router.post(['/employee/attendance/PUNCH_IN', '/attendance/punch-in', '/employee
 router.post('/attendance/location-only/:type', requireAuth, requireEmployee, (req, res, next) => {
   const type = String(req.params.type).toUpperCase();
   if (type !== 'PUNCH_IN' && type !== 'PUNCH_OUT') return res.status(404).json({ error: 'Attendance action not found' });
-  req.url = `/employee/attendance/${type}`;
+  req.url = type === 'PUNCH_OUT' ? '/attendance/punch-out' : '/attendance/punch-in';
   (router as any).handle(req, res, next);
 });
 export default router;
