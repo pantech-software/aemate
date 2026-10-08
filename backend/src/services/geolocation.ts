@@ -16,5 +16,10 @@ export function haversineDistanceMeters(a: { latitude: number; longitude: number
 export function verifyGeofence(point: {latitude:number; longitude:number; accuracy:number}, office: {latitude:number; longitude:number; radiusMeters:number}, maxAccuracy: number) {
   if (!validCoordinate(point.latitude, -90, 90) || !validCoordinate(point.longitude, -180, 180) || !Number.isFinite(point.accuracy) || point.accuracy <= 0 || !validCoordinate(office.latitude, -90, 90) || !validCoordinate(office.longitude, -180, 180) || !Number.isFinite(office.radiusMeters) || office.radiusMeters <= 0 || !Number.isFinite(maxAccuracy) || maxAccuracy <= 0) throw new Error('Invalid geolocation data');
   const distanceFromOffice = haversineDistanceMeters(point, office);
-  return { distanceFromOffice, accuracyVerified: point.accuracy <= maxAccuracy, locationVerified: point.accuracy <= maxAccuracy && distanceFromOffice <= office.radiusMeters };
+  const accuracyVerified = point.accuracy <= maxAccuracy;
+  // GPS coordinates describe an uncertainty circle, not an exact point. Near
+  // the boundary, include that uncertainty so a phone reading 25m away with
+  // +/-40m accuracy is not incorrectly rejected by a 20m office radius.
+  const locationVerified = accuracyVerified && distanceFromOffice <= office.radiusMeters + point.accuracy;
+  return { distanceFromOffice, accuracyVerified, locationVerified };
 }
