@@ -22,7 +22,21 @@ async function ensureSingleAdmin() {
 
 async function ensureDefaultOffice() {
   const activeOffice = await Office.findOne({ status: 'ACTIVE' });
-  if (!activeOffice) console.log('No active office configured. An admin must capture and save the real office GPS location.');
+  if (activeOffice) return;
+  if (env.OFFICE_DEFAULT_LATITUDE === undefined || env.OFFICE_DEFAULT_LONGITUDE === undefined) {
+    console.log('No active office configured. An admin must capture and save the real office GPS location.');
+    return;
+  }
+  await Office.create({
+    name: 'Default office',
+    locationLabel: 'Configured office',
+    latitude: env.OFFICE_DEFAULT_LATITUDE,
+    longitude: env.OFFICE_DEFAULT_LONGITUDE,
+    radiusMeters: Math.max(env.OFFICE_DEFAULT_RADIUS_METERS, 20),
+    maxGpsAccuracyMeters: env.MAX_GPS_ACCURACY_METERS,
+    status: 'ACTIVE'
+  });
+  console.log('Created the default office from OFFICE_DEFAULT_LATITUDE/LONGITUDE. Verify these coordinates in Admin > Office location.');
 }
 
 const app = express();
