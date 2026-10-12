@@ -138,6 +138,11 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
     setLocation({ ...result, latitude: currentPoint.latitude, longitude: currentPoint.longitude });
     return result;
   };
+  useEffect(() => {
+    let active = true;
+    void checkLocation().catch(error => { if (active) setMessage((error as Error).message); });
+    return () => { active = false; };
+  }, []);
   const punch = async (type: 'PUNCH_IN' | 'PUNCH_OUT') => {
     setBusy(true); setMessage('');
     try {
