@@ -22,7 +22,7 @@ const schema = z.object({
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
   ADMIN_LOGIN_ID: z.string().default('vospl2098'),
-  // Retained only for backward-compatible .env files; password login is disabled.
+  // Used to bootstrap the single admin account on first startup.
   ADMIN_PASSWORD: z.string().optional(),
   OFFICE_DEFAULT_LATITUDE: z.coerce.number().finite().gte(-90).lte(90).optional(),
   OFFICE_DEFAULT_LONGITUDE: z.coerce.number().finite().gte(-180).lte(180).optional(),

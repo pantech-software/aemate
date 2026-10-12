@@ -20,6 +20,15 @@ async function ensureSingleAdmin() {
   if (extraAdmins > 1) throw new Error('Admin invariant violated: more than one admin account exists');
 }
 
+async function ensureEmployeePasswords() {
+  const legacyUsers = await User.find({ role: 'EMPLOYEE', passwordVersion: { $exists: false } });
+  for (const user of legacyUsers) {
+    const initialPassword = user.employeeId || user.loginId;
+    await User.updateOne({ _id: user._id }, { passwordHash: await hashPassword(initialPassword), mustChangePassword: true, passwordVersion: 2 });
+  }
+  if (legacyUsers.length) console.log(`Migrated ${legacyUsers.length} employee login(s). Initial password is the employee ID; change it after signing in.`);
+}
+
 async function ensureDefaultOffice() {
   const activeOffice = await Office.findOne({ status: 'ACTIVE' });
   if (activeOffice) return;
@@ -58,7 +67,7 @@ app.use((error: any, req: express.Request, res: express.Response, _next: express
 });
 
 if (process.env.NODE_ENV !== 'test') {
-  connectDatabase().then(ensureSingleAdmin).then(ensureDefaultOffice).then(() => {
+  connectDatabase().then(ensureSingleAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
     const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}`));
     server.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EADDRINUSE') {
