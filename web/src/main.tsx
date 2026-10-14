@@ -131,7 +131,7 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
     const [profile, current, records] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]);
     setEmployee(profile); setToday(current); setHistory(records);
     const saved = current?.punchOut ?? current?.punchIn;
-    if (saved) setLocation({ ...saved, officeName: saved.locationName, locationVerified: saved.locationVerified });
+    if (saved) setLocation({ ...saved, officeName: saved.locationName, locationVerified: saved.verificationMode === 'LOCATION_UNRESTRICTED' ? false : saved.locationVerified });
   };
   useEffect(() => { void load().catch(e => setMessage(e.message)); }, []);
   const checkLocation = async (point?: Point) => {
@@ -157,6 +157,7 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
   };
   const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
   const locationText = (entry: any) => entry ? `${Number(entry.latitude).toFixed(6)}, ${Number(entry.longitude).toFixed(6)} · ${Math.round(entry.distanceFromOffice ?? 0)}m · ±${Math.round(entry.accuracy ?? 0)}m` : '--';
+  const locationUnrestricted = location?.verificationMode === 'LOCATION_UNRESTRICTED';
   const months = Array.from(new Set(history.map(record => record.date.slice(0, 7))));
   const visibleHistory = selectedMonth === 'ALL' ? history : history.filter(record => record.date.startsWith(selectedMonth));
   const employeeLabel = employee?.name || session.employeeId || 'Employee';
