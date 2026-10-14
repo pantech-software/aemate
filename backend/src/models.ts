@@ -12,3 +12,36 @@ export const Leave = mongoose.model('Leave', new Schema({ employeeId: { type: St
 export const AttendanceEvent = mongoose.model('AttendanceEvent', new Schema({ employeeId: String, type: { type: String, enum: ['PUNCH_IN','PUNCH_OUT'] }, timestamp: Date, payload: Schema.Types.Mixed, verificationId: String }, base));
 export const LocationEvent = mongoose.model('LocationEvent', new Schema({ employeeId: { type: String, required: true, index: true }, timestamp: { type: Date, default: Date.now }, latitude: Number, longitude: Number, accuracy: Number, distanceFromOffice: Number, locationVerified: Boolean, officeId: Schema.Types.ObjectId, source: { type: String, enum: ['LOCATION_CHECK','PUNCH_IN','PUNCH_OUT'], required: true } }, base));
 export const AuditLog = mongoose.model('AuditLog', new Schema({ actor: String, actorRole: String, action: String, target: String, ip: String, userAgent: String, metadata: Schema.Types.Mixed, timestamp: { type: Date, default: Date.now } }, { versionKey: false }));
+export const Holiday = mongoose.model('Holiday', new Schema({
+  title: { type: String, required: true, trim: true },
+  description: { type: String, default: '' },
+  startDate: { type: String, required: true },
+  endDate: { type: String, required: true },
+  officeIds: [{ type: Schema.Types.ObjectId, ref: 'Office' }],
+  departments: [{ type: String, trim: true }],
+  status: { type: String, enum: ['ACTIVE', 'INACTIVE', 'ARCHIVED'], default: 'ACTIVE' },
+  createdBy: String,
+  updatedBy: String
+}, base).index({ status: 1, startDate: 1, endDate: 1 }).index({ officeIds: 1, departments: 1 }));
+export const Announcement = mongoose.model('Announcement', new Schema({
+  title: { type: String, required: true, trim: true },
+  body: { type: String, required: true },
+  status: { type: String, enum: ['DRAFT', 'PUBLISHED', 'ARCHIVED', 'EXPIRED'], default: 'DRAFT' },
+  publishAt: Date,
+  expiresAt: Date,
+  targetRoles: [{ type: String, enum: ['EMPLOYEE'] }],
+  officeIds: [{ type: Schema.Types.ObjectId, ref: 'Office' }],
+  departments: [{ type: String, trim: true }],
+  createdBy: String,
+  updatedBy: String,
+  publishedBy: String,
+  archivedBy: String
+}, base).index({ status: 1, publishAt: 1, expiresAt: 1 }).index({ officeIds: 1, departments: 1 }));
+export const Notification = mongoose.model('Notification', new Schema({
+  employeeId: { type: String, required: true },
+  type: { type: String, enum: ['ANNOUNCEMENT'], required: true },
+  announcementId: { type: Schema.Types.ObjectId, ref: 'Announcement', required: true },
+  title: { type: String, required: true },
+  body: { type: String, required: true },
+  readAt: Date
+}, base).index({ employeeId: 1, createdAt: -1 }).index({ employeeId: 1, announcementId: 1 }, { unique: true }));
