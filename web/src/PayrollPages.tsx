@@ -12,13 +12,13 @@ async function downloadSlip(session: Session, id: string, employee: boolean, nam
 }
 
 export default function PayrollPage({ session, onLogout, onNavigate, api, Shell, employee = false }: Props & { employee?: boolean }) {
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7)); const [rows, setRows] = useState<any[]>([]); const [employees, setEmployees] = useState<any[]>([]); const [error, setError] = useState(''); const [message, setMessage] = useState('');
+  const [period, setPeriod] = useState(employee ? '' : new Date().toISOString().slice(0, 7)); const [rows, setRows] = useState<any[]>([]); const [employees, setEmployees] = useState<any[]>([]); const [error, setError] = useState(''); const [message, setMessage] = useState('');
   const load = async () => {
     setError('');
     if (!employee) {
       try { setEmployees(await api('/admin/employees', {}, session)); } catch (e) { setError(`Employees could not be loaded: ${(e as Error).message}`); }
     }
-    try { const result = await api(employee ? `/employee/payroll?period=${period}` : `/admin/payroll?period=${period}`, {}, session); setRows(employee ? result : result.rows); } catch (e) { setError((previous) => previous ? `${previous} Payroll data could not be loaded: ${(e as Error).message}` : `Payroll data could not be loaded: ${(e as Error).message}`); }
+    try { const query = period ? `?period=${period}` : ''; const result = await api(employee ? `/employee/payroll${query}` : `/admin/payroll?period=${period}`, {}, session); setRows(employee ? result : result.rows); } catch (e) { setError((previous) => previous ? `${previous} Payroll data could not be loaded: ${(e as Error).message}` : `Payroll data could not be loaded: ${(e as Error).message}`); }
   };
   useEffect(() => { void load(); }, [period]);
   const generate = async () => { try { await api('/admin/payroll/generate', { method: 'POST', body: JSON.stringify({ period }) }, session); setMessage('Payroll generated. Review records before approval.'); await load(); } catch (e) { setError((e as Error).message); } };
