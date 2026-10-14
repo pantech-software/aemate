@@ -45,3 +45,21 @@ export const Notification = mongoose.model('Notification', new Schema({
   body: { type: String, required: true },
   readAt: Date
 }, base).index({ employeeId: 1, createdAt: -1 }).index({ employeeId: 1, announcementId: 1 }, { unique: true }));
+
+const money = { type: Number, min: 0, default: 0 };
+export const EmployeeSalaryStructure = mongoose.model('EmployeeSalaryStructure', new Schema({
+  employeeId: { type: String, required: true, index: true }, effectiveFrom: { type: String, required: true }, currency: { type: String, required: true, default: 'INR' },
+  basicSalary: money, hra: money, otherAllowances: money, bonus: money, overtime: money, otherEarnings: money,
+  pf: money, professionalTax: money, tds: money, otherDeductions: money, paymentMethod: String, paymentReference: String,
+  createdBy: String
+}, base).index({ employeeId: 1, effectiveFrom: -1 }));
+
+const payrollComponent = { type: Number, min: 0, default: 0 };
+export const PayrollRecord = mongoose.model('PayrollRecord', new Schema({
+  employeeId: { type: String, required: true }, period: { type: String, required: true }, currency: { type: String, required: true },
+  employeeSnapshot: { name: String, designation: String, department: String }, salarySnapshot: Schema.Types.Mixed,
+  basicSalary: payrollComponent, allowances: payrollComponent, bonus: payrollComponent, otherEarnings: payrollComponent, grossEarnings: payrollComponent,
+  pf: payrollComponent, professionalTax: payrollComponent, tds: payrollComponent, otherDeductions: payrollComponent, totalDeductions: payrollComponent, netSalary: payrollComponent,
+  status: { type: String, enum: ['DRAFT', 'GENERATED', 'APPROVED', 'PUBLISHED'], default: 'GENERATED' }, reviewRequired: { type: Boolean, default: false }, reviewReason: String,
+  payableDays: Number, workingDays: Number, salarySlipReference: String, generatedAt: Date, approvedAt: Date, publishedAt: Date, approvedBy: String, publishedBy: String
+}, base).index({ employeeId: 1, period: 1 }, { unique: true }).index({ period: 1, status: 1 }));
