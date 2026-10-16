@@ -23,30 +23,29 @@ const monthLabel = (period: string) => { const [year, month] = period.split('-')
 const readAsset = (name: string) => { try { return readFileSync(new URL(`../../assets/${name}`, import.meta.url)); } catch { return readFileSync(new URL(`../../../assets/${name}`, import.meta.url)); } };
 
 export function salarySlipPdf(data: any) {
-  const currency = data.currency || 'INR'; const name = data.employeeSnapshot?.name || data.employeeId || '-';
-  const period = monthLabel(data.period); const content: string[] = [];
-  const headerImage = readAsset('format-header.jpg');
-  const signatureImage = readAsset('format-22.jpg');
-  const trademarkImage = readAsset('format-24.jpg');
+  const currency = data.currency || 'INR'; const name = data.employeeSnapshot?.name || data.employeeId || '-'; const period = monthLabel(data.period); const content: string[] = [];
+  const headerImage = readAsset('format-header.jpg'); const signatureImage = readAsset('format-22.jpg'); const trademarkImage = readAsset('format-24.jpg');
   const text = (value: string, x: number, y: number, size = 10, bold = false) => content.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfEscape(value)}) Tj ET`);
-  const line = (x1: number, y1: number, x2: number, y2: number, width = 0.6) => content.push(`${width} w ${x1} ${y1} m ${x2} ${y2} l S`);
-  const rect = (x: number, y: number, w: number, h: number, fill = false) => content.push(`${fill ? '0.93 g' : '0.25 G'} ${x} ${y} ${w} ${h} re ${fill ? 'f' : 'S'} 0 g 0 G`);
-  const right = (value: string, x: number, y: number, size = 10, bold = false) => text(value, x - value.length * size * 0.48, y, size, bold);
+  const line = (x1: number, y1: number, x2: number, y2: number, width = 0.55) => content.push(`${width} w ${x1} ${y1} m ${x2} ${y2} l S`);
+  const rect = (x: number, y: number, w: number, h: number, fill = false) => content.push(`${fill ? '0.93 g' : '0.15 G'} ${x} ${y} ${w} ${h} re ${fill ? 'f' : 'S'} 0 g 0 G`);
+  const centered = (value: string, y: number, size = 10, bold = false) => text(value, 306 - value.length * size * 0.25, y, size, bold);
+  const right = (value: string, x: number, y: number, size = 9, bold = false) => text(value, x - value.length * size * 0.48, y, size, bold);
+  const cellText = (value: string, x: number, y: number, width: number, size = 8.5, bold = false) => text(value, x + (width - value.length * size * 0.48) / 2, y, size, bold);
+  const table = (x: number, y: number, widths: number[], rowHeights: number[], values: string[][], boldRows = new Set<number>()) => {
+    const total = widths.reduce((sum, width) => sum + width, 0); const height = rowHeights.reduce((sum, row) => sum + row, 0); rect(x, y, total, height);
+    let yy = y + height;
+    rowHeights.forEach((rowHeight, rowIndex) => { yy -= rowHeight; if (rowIndex) line(x, yy, x + total, yy); let xx = x; values[rowIndex]?.forEach((value, colIndex) => { if (colIndex) line(xx, yy, xx, yy + rowHeight); cellText(value, xx, yy + rowHeight / 2 - 3, widths[colIndex], 8.4, boldRows.has(rowIndex)); xx += widths[colIndex]; }); });
+  };
   content.push('q 502 0 0 133 55 700 cm /Img1 Do Q');
-  text(`Salary Slip (${period})`, 226, 680, 15, true); text(`Reference: ${data.salarySlipReference || '-'}`, 55, 655, 9); right(`Generated: ${new Date(data.generatedAt || Date.now()).toISOString().slice(0, 10)}`, 557, 655, 9);
-  rect(55, 510, 502, 92); rect(55, 579, 502, 23, true); text('Employee Details', 264, 586, 11, true);
-  const details = [['Associate Code', data.employeeId || '-'], ['Employee Name', name], ['Designation', data.employeeSnapshot?.designation || '-'], ['Department', data.employeeSnapshot?.department || '-'], ['Location', data.employeeSnapshot?.location || '-'], ['Gender', data.employeeSnapshot?.gender || '-'], ['Joining Date', data.employeeSnapshot?.joiningDate || '-'], ['Days Worked', String(data.daysWorked ?? '-')]];
-  details.forEach(([label, value], index) => { const col = index % 2; const row = Math.floor(index / 2); const x = 65 + col * 250; const y = 560 - row * 22; text(label, x, y, 9); text(String(value), x + 100, y, 9, true); if (col === 0) line(55, y - 7, 557, y - 7, 0.25); });
-  const earnings = [['Basic Salary', data.basicSalary], ['Allowances', data.allowances], ['Bonus', data.bonus], ['Overtime', data.salarySnapshot?.overtime ?? 0], ['Other Earnings', data.otherEarnings]];
-  rect(55, 235, 502, 244); rect(55, 456, 502, 23, true); text('Earnings', 288, 463, 11, true); text('Component', 70, 445, 9, true); right('Actual', 375, 445, 9, true); right('Paid', 455, 445, 9, true); right('Arrears', 540, 445, 9, true);
-  earnings.forEach(([label, value], index) => { const y = 423 - index * 29; text(String(label), 70, y, 9); right(money(currency, Number(value)), 375, y, 9); right(money(currency, Number(value)), 455, y, 9); right(money(currency, 0), 540, y, 9); line(55, y - 8, 557, y - 8, 0.25); });
-  text('Gross Earnings', 70, 265, 10, true); right(money(currency, data.grossEarnings), 540, 265, 10, true);
-  const deductions = [['PF', data.pf], ['Professional Tax', data.professionalTax], ['TDS', data.tds], ['Other Deductions', data.otherDeductions]];
-  rect(55, 55, 502, 150); rect(55, 182, 502, 23, true); text('Deductions', 282, 189, 11, true); text('Component', 70, 171, 9, true); right('Actual', 455, 171, 9, true);
-  deductions.forEach(([label, value], index) => { const y = 149 - index * 23; text(String(label), 70, y, 9); right(money(currency, Number(value)), 455, y, 9); line(55, y - 8, 557, y - 8, 0.25); });
-  text('Total Deductions', 70, 63, 10, true); right(money(currency, data.totalDeductions), 455, 63, 10, true); rect(55, 18, 502, 32, true); text('NET SALARY', 70, 29, 12, true); right(money(currency, data.netSalary), 540, 29, 12, true);
-  content.push('q 42 0 0 45 500 52 cm /Img2 Do Q');
-  content.push('q 18 0 0 18 535 684 cm /Img3 Do Q');
+  centered('Abroad Eduversity Global Group', 685, 11, true); centered(`Salary Slip ${period}`, 670, 10, true);
+  const details = [['Associate Code', data.employeeId || '-', 'Employee Name', name], ['Designation', data.employeeSnapshot?.designation || '-', 'Department', data.employeeSnapshot?.department || '-'], ['Location', data.employeeSnapshot?.location || '-', 'Gender', data.employeeSnapshot?.gender || '-'], ['Joining Date', data.employeeSnapshot?.joiningDate || '-', 'Days Worked', String(data.daysWorked ?? '-')], ['LOP', data.lop ?? '-', 'Bank Name', data.bankName || '-'], ['Bank Account No.', data.bankAccountNo || '-', 'Aadhaar No.', data.aadhaarNo || '-']];
+  table(55, 523, [145, 106, 145, 106], [18, 18, 18, 18, 18, 18], details, new Set([0, 1, 2, 3, 4, 5]));
+  rect(55, 649, 502, 22, true); centered('Employee Details', 656, 10, true); rect(55, 627, 502, 22, true); centered('ABROAD EDUVERSITY GLOBAL GROUP BY VEDVYOM OVERSEAS SOLUTIONS PRIVATE LIMITED', 634, 8.2, true);
+  const earnings = [['Basic Salary', money(currency, data.basicSalary), money(currency, data.basicSalary), money(currency, 0)], ['HRA Allowance', money(currency, data.salarySnapshot?.hra), money(currency, data.salarySnapshot?.hra), money(currency, 0)], ['Other Allowance', money(currency, data.salarySnapshot?.otherAllowances), money(currency, data.salarySnapshot?.otherAllowances), money(currency, 0)], ['Bonus / Overtime', money(currency, Number(data.bonus || 0) + Number(data.salarySnapshot?.overtime || 0)), money(currency, Number(data.bonus || 0) + Number(data.salarySnapshot?.overtime || 0)), money(currency, 0)], ['Gross Earnings', money(currency, data.grossEarnings), money(currency, data.grossEarnings), money(currency, 0)], ['Professional Tax Deduction', money(currency, data.professionalTax), money(currency, data.professionalTax), money(currency, 0)], ['Net Salary Received', money(currency, data.netSalary), money(currency, data.netSalary), money(currency, 0)]];
+  rect(55, 315, 502, 190); rect(55, 483, 502, 22, true); centered('Earnings', 490, 10, true); table(55, 315, [250, 84, 84, 84], [22, 22, 22, 22, 22, 22, 22, 22], [['Component', 'Actual', 'Paid', 'Arrears'], ...earnings], new Set([0, 5, 6, 7]));
+  const deductions = [['Total Deductions', money(currency, data.totalDeductions), '', '']]; rect(55, 242, 502, 51); rect(55, 271, 502, 22, true); centered('Deductions', 278, 10, true); table(55, 242, [250, 84, 84, 84], [22, 29], [['Component', 'Amount', '', ''], ...deductions], new Set([0, 1]));
+  rect(55, 188, 502, 32, true); text('Net Salary Credited', 70, 200, 10, true); right(money(currency, data.netSalary), 540, 200, 10, true); text('Amount in Words: ________________________________', 70, 165, 9, true); centered('This salary slip is not valid if this has no authorized signature for validation', 137, 8.5, true);
+  content.push('q 48 0 0 28 282 92 cm /Img2 Do Q'); text(new Date().toLocaleDateString('en-GB'), 293, 78, 9, true); centered('Signature and Date', 64, 9, true); content.push('q 18 0 0 18 535 684 cm /Img3 Do Q');
   const stream = content.join('\n');
   const objects: Buffer[] = [
     Buffer.from(`1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj`),
