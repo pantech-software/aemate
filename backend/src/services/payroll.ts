@@ -20,13 +20,14 @@ export function calculatePayroll(input: SalaryValues) {
 const pdfEscape = (value: string) => value.replace(/\\/g, '\\\\').replace(/[()]/g, match => `\\${match}`).replace(/[^\x20-\x7E]/g, '');
 const money = (currency: string, value: number) => `${currency} ${Number(value || 0).toFixed(2)}`;
 const monthLabel = (period: string) => { const [year, month] = period.split('-'); return `${new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long' })} ${year}`; };
+const readAsset = (name: string) => { try { return readFileSync(new URL(`../../assets/${name}`, import.meta.url)); } catch { return readFileSync(new URL(`../../../assets/${name}`, import.meta.url)); } };
 
 export function salarySlipPdf(data: any) {
   const currency = data.currency || 'INR'; const name = data.employeeSnapshot?.name || data.employeeId || '-';
   const period = monthLabel(data.period); const content: string[] = [];
-  const headerImage = readFileSync(new URL('../../assets/format-header.jpg', import.meta.url));
-  const signatureImage = readFileSync(new URL('../../assets/format-22.jpg', import.meta.url));
-  const trademarkImage = readFileSync(new URL('../../assets/format-24.jpg', import.meta.url));
+  const headerImage = readAsset('format-header.jpg');
+  const signatureImage = readAsset('format-22.jpg');
+  const trademarkImage = readAsset('format-24.jpg');
   const text = (value: string, x: number, y: number, size = 10, bold = false) => content.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfEscape(value)}) Tj ET`);
   const line = (x1: number, y1: number, x2: number, y2: number, width = 0.6) => content.push(`${width} w ${x1} ${y1} m ${x2} ${y2} l S`);
   const rect = (x: number, y: number, w: number, h: number, fill = false) => content.push(`${fill ? '0.93 g' : '0.25 G'} ${x} ${y} ${w} ${h} re ${fill ? 'f' : 'S'} 0 g 0 G`);
@@ -47,8 +48,21 @@ export function salarySlipPdf(data: any) {
   content.push('q 42 0 0 45 500 52 cm /Img2 Do Q');
   content.push('q 18 0 0 18 535 684 cm /Img3 Do Q');
   const stream = content.join('\n');
-  const objects = [`1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj`, `2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj`, `3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> /XObject << /Img1 7 0 R /Img2 8 0 R /Img3 9 0 R >> >> /Contents 6 0 R >>endobj`, `4 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj`, `5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>endobj`, `6 0 obj<< /Length ${Buffer.byteLength(stream)} >>stream\n${stream}\nendstream endobj`, `7 0 obj<< /Type /XObject /Subtype /Image /Width 1722 /Height 455 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${headerImage.length} >>stream\n${headerImage.toString('latin1')}\nendstream endobj`, `8 0 obj<< /Type /XObject /Subtype /Image /Width 262 /Height 143 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${signatureImage.length} >>stream\n${signatureImage.toString('latin1')}\nendstream endobj`, `9 0 obj<< /Type /XObject /Subtype /Image /Width 127 /Height 124 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${trademarkImage.length} >>stream\n${trademarkImage.toString('latin1')}\nendstream endobj`];
-  let pdf = '%PDF-1.4\n'; const offsets: number[] = [0]; for (const object of objects) { offsets.push(Buffer.byteLength(pdf)); pdf += `${object}\n`; }
-  const xref = Buffer.byteLength(pdf); pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`; for (let i = 1; i < offsets.length; i++) pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`; pdf += `trailer<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return Buffer.from(pdf, 'utf8');
+  const objects: Buffer[] = [
+    Buffer.from(`1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj`),
+    Buffer.from(`2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj`),
+    Buffer.from(`3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> /XObject << /Img1 7 0 R /Img2 8 0 R /Img3 9 0 R >> >> /Contents 6 0 R >>endobj`),
+    Buffer.from(`4 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj`),
+    Buffer.from(`5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>endobj`),
+    Buffer.from(`6 0 obj<< /Length ${Buffer.byteLength(stream)} >>stream\n${stream}\nendstream endobj`),
+    Buffer.concat([Buffer.from(`7 0 obj<< /Type /XObject /Subtype /Image /Width 1722 /Height 455 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${headerImage.length} >>stream\n`), headerImage, Buffer.from('\nendstream endobj')]),
+    Buffer.concat([Buffer.from(`8 0 obj<< /Type /XObject /Subtype /Image /Width 262 /Height 143 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${signatureImage.length} >>stream\n`), signatureImage, Buffer.from('\nendstream endobj')]),
+    Buffer.concat([Buffer.from(`9 0 obj<< /Type /XObject /Subtype /Image /Width 127 /Height 124 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${trademarkImage.length} >>stream\n`), trademarkImage, Buffer.from('\nendstream endobj')])
+  ];
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n')]; const offsets: number[] = [0]; let length = parts[0].length;
+  for (const object of objects) { offsets.push(length); const part = Buffer.concat([object, Buffer.from('\n')]); parts.push(part); length += part.length; }
+  const xref = length; let trailer = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) trailer += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  trailer += `trailer<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  parts.push(Buffer.from(trailer)); return Buffer.concat(parts);
 }
