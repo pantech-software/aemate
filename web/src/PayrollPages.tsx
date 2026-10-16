@@ -7,7 +7,7 @@ const fields = ['basicSalary', 'hra', 'otherAllowances', 'bonus', 'overtime', 'o
 async function downloadSlip(session: Session, id: string, employee: boolean, name: string) {
   const base = import.meta.env.VITE_API_URL ?? 'http://localhost:5000/api';
   const response = await fetch(`${base}/${employee ? 'employee' : 'admin'}/payroll/${id}/slip.pdf`, { headers: { authorization: `Bearer ${session.accessToken}` } });
-  if (!response.ok) throw new Error('Unable to download salary slip');
+  if (!response.ok) { const detail = await response.text().catch(() => ''); throw new Error(`${response.status} ${detail || 'Unable to download salary slip'}`); }
   const url = URL.createObjectURL(await response.blob()); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${name}.pdf`; anchor.click(); URL.revokeObjectURL(url);
 }
 
