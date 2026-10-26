@@ -1,0 +1,99 @@
+export type MonthlyEmployee = {
+  employeeId: string;
+  name: string;
+  department?: string;
+  joiningDate?: Date | string;
+  officeId?: unknown;
+};
+
+export type MonthlyAttendanceInput = {
+  employees: MonthlyEmployee[];
+  attendance: any[];
+  leaves: any[];
+  holidays: any[];
+  offices?: any[];
+  month: string;
+};
+
+const PRESENT_STATUSES = new Set(['PRESENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY']);
+const WORKING_STATUSES = new Set(['PRESENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY', 'INCOMPLETE', 'ABSENT']);
+
+export function monthDates(month: string): string[] {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  return Array.from({ length: count }, (_, index) => `${month}-${String(index + 1).padStart(2, '0')}`);
+}
+
+export function monthBounds(month: string) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('Month must use YYYY-MM');
+  return { start: `${month}-01`, end: monthDates(month).at(-1)! };
+}
+
+function dateOnly(value: Date | string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (typeof value === 'string') return value.slice(0, 10);
+  return value.toISOString().slice(0, 10);
+}
+
+function between(date: string, start: string, end: string) { return date >= start && date <= end; }
+function overlaps(date: string, leave: any) { return date >= leave.startDate && date <= leave.endDate; }
+function weekend(date: string) { const day = new Date(`${date}T00:00:00Z`).getUTCDay(); return day === 0 || day === 6; }
+function holidayApplies(holiday: any, employee: MonthlyEmployee) {
+  const offices = (holiday.officeIds ?? []).map((id: unknown) => String(id));
+  return (!offices.length || offices.includes(String(employee.officeId))) && (!holiday.departments?.length || holiday.departments.includes(employee.department));
+}
+
+function locationName(entry: any, offices: Map<string, string>) {
+  return entry ? { ...entry, locationName: entry.locationName || entry.locationLabel || offices.get(String(entry.officeId)) || 'Office location' } : null;
+}
+
+export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
+  const { start, end } = monthBounds(input.month);
+  const dates = monthDates(input.month);
+  const offices = new Map((input.offices ?? []).map(office => [String(office._id), office.locationLabel || office.name]));
+  const attendanceByEmployee = new Map<string, Map<string, any>>();
+  for (const row of input.attendance) {
+    if (!attendanceByEmployee.has(row.employeeId)) attendanceByEmployee.set(row.employeeId, new Map());
+    attendanceByEmployee.get(row.employeeId)!.set(row.date, row);
+  }
+
+  const summaries: any[] = [];
+  const rows: any[] = [];
+  for (const employee of input.employees) {
+    const joined = dateOnly(employee.joiningDate);
+    const employeeStart = joined && joined > start ? joined : start;
+    const employeeAttendance = attendanceByEmployee.get(employee.employeeId) ?? new Map();
+    const employeeLeaves = input.leaves.filter(leave => leave.employeeId === employee.employeeId && leave.status === 'APPROVED');
+    let totalWorkingDays = 0, present = 0, absent = 0, onLeave = 0, holidays = 0, weeklyOffs = 0, late = 0, totalWorkingMinutes = 0;
+
+    for (const date of dates) {
+      if (date < employeeStart || date > end) continue;
+      const attendance = employeeAttendance.get(date);
+      const holiday = input.holidays.find(item => item.status === 'ACTIVE' && between(date, item.startDate, item.endDate) && holidayApplies(item, employee));
+      const leave = employeeLeaves.find(item => overlaps(date, item));
+      let status = attendance?.status;
+      if (holiday) { status = 'HOLIDAY'; holidays++; }
+      else if (weekend(date)) { status = 'WEEKLY_OFF'; weeklyOffs++; }
+      else if (leave) { status = 'ON_LEAVE'; onLeave++; }
+      else if (!status) { status = 'ABSENT'; absent++; }
+      else if (!WORKING_STATUSES.has(status)) { status = 'ABSENT'; absent++; }
+      else if (PRESENT_STATUSES.has(status)) present++;
+      else if (status === 'ABSENT') absent++;
+
+      if (!holiday && !weekend(date) && !leave) totalWorkingDays++;
+      if (attendance?.status === 'LATE') late++;
+      totalWorkingMinutes += Number(attendance?.totalWorkingMinutes ?? 0);
+      rows.push({ date, day: new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }), employeeId: employee.employeeId, name: employee.name, department: employee.department, punchIn: locationName(attendance?.punchIn, offices), punchOut: locationName(attendance?.punchOut, offices), totalWorkingMinutes: attendance?.totalWorkingMinutes ?? 0, status });
+    }
+
+    summaries.push({ employeeId: employee.employeeId, name: employee.name, department: employee.department, totalWorkingDays, present, absent, onLeave, holidays, weeklyOffs, late, totalWorkingMinutes, attendancePercentage: totalWorkingDays ? Math.round((present / totalWorkingDays) * 10000) / 100 : 0 });
+  }
+  return { month: input.month, summaries, rows };
+}
+
+export function monthlyCsv(report: ReturnType<typeof buildMonthlyAttendance>) {
+  const fields = ['Date', 'Day', 'Employee ID', 'Employee Name', 'Department', 'Punch-in', 'Punch-in Location', 'Punch-out', 'Punch-out Location', 'Total Working Hours', 'Status'];
+  const cell = (value: unknown) => `"${String(value ?? '--').replaceAll('"', '""')}"`;
+  const body = report.rows.map(row => [row.date, row.day, row.employeeId, row.name, row.department, row.punchIn?.timestamp, row.punchIn?.locationName, row.punchOut?.timestamp, row.punchOut?.locationName, `${Math.floor(row.totalWorkingMinutes / 60)}h ${row.totalWorkingMinutes % 60}m`, row.status].map(cell).join(','));
+  return [fields.map(cell).join(','), ...body].join('\r\n');
+}

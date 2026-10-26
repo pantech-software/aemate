@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { buildMonthlyAttendance, monthDates } from '../src/services/monthlyAttendance.js';
+
+describe('monthly attendance calculation', () => {
+  it('uses the exact calendar month and does not count joined-before dates', () => {
+    expect(monthDates('2026-02')).toHaveLength(28);
+    const report = buildMonthlyAttendance({
+      month: '2026-02',
+      employees: [{ employeeId: 'AE100', name: 'A', department: 'Ops', joiningDate: '2026-02-10' }],
+      attendance: [{ employeeId: 'AE100', date: '2026-02-10', status: 'PRESENT', totalWorkingMinutes: 480 }],
+      leaves: [], holidays: []
+    });
+    expect(report.rows).toHaveLength(19);
+    expect(report.summaries[0]).toMatchObject({ totalWorkingDays: 14, present: 1, absent: 13, weeklyOffs: 5 });
+  });
+
+  it('prioritizes approved leave and holidays over missing attendance without double counting', () => {
+    const report = buildMonthlyAttendance({
+      month: '2026-01',
+      employees: [{ employeeId: 'AE100', name: 'A', joiningDate: '2026-01-01' }],
+      attendance: [],
+      leaves: [{ employeeId: 'AE100', status: 'APPROVED', startDate: '2026-01-05', endDate: '2026-01-05' }],
+      holidays: [{ status: 'ACTIVE', startDate: '2026-01-06', endDate: '2026-01-06', officeIds: [], departments: [] }]
+    });
+    expect(report.summaries[0]).toMatchObject({ totalWorkingDays: 20, absent: 20, onLeave: 1, holidays: 1, weeklyOffs: 9 });
+    expect(report.rows.find(row => row.date === '2026-01-05').status).toBe('ON_LEAVE');
+    expect(report.rows.find(row => row.date === '2026-01-06').status).toBe('HOLIDAY');
+  });
+
+  it('calculates present, late, hours, and percentage from stored rows', () => {
+    const report = buildMonthlyAttendance({
+      month: '2026-01', employees: [{ employeeId: 'AE100', name: 'A' }],
+      attendance: [
+        { employeeId: 'AE100', date: '2026-01-01', status: 'LATE', totalWorkingMinutes: 450 },
+        { employeeId: 'AE100', date: '2026-01-02', status: 'PRESENT', totalWorkingMinutes: 480 }
+      ], leaves: [], holidays: []
+    });
+    expect(report.summaries[0]).toMatchObject({ present: 2, late: 1, totalWorkingMinutes: 930, attendancePercentage: 9.09 });
+  });
+});
