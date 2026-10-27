@@ -45,6 +45,15 @@ export const Notification = mongoose.model('Notification', new Schema({
   body: { type: String, required: true },
   readAt: Date
 }, base).index({ employeeId: 1, createdAt: -1 }).index({ employeeId: 1, announcementId: 1 }, { unique: true }));
+export const EodReport = mongoose.model('EodReport', new Schema({
+  employeeId: { type: String, required: true, index: true },
+  employeeName: { type: String, required: true },
+  reportDate: { type: String, required: true },
+  title: { type: String, default: '' },
+  reportContent: { type: String, required: true },
+  status: { type: String, enum: ['DRAFT', 'SUBMITTED'], default: 'DRAFT', index: true },
+  submittedAt: Date
+}, base).index({ employeeId: 1, reportDate: 1 }, { unique: true }).index({ reportDate: 1, status: 1 }));
 
 const money = { type: Number, min: 0, default: 0 };
 export const EmployeeSalaryStructure = mongoose.model('EmployeeSalaryStructure', new Schema({
