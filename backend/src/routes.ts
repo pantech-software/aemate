@@ -93,6 +93,7 @@ router.get('/admin/reports/monthly', requireAuth, requireAdmin, async (req, res,
   try {
     const employeeId = z.string().regex(/^(ALL|[A-Z]{2,10}\d{1,10})$/).default('ALL').parse(req.query.employeeId ?? 'ALL');
     const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).parse(req.query.month);
+    const selectedDate = req.query.date ? z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(req.query.date) : undefined;
     const { start, end } = monthBounds(month);
     const employees = await Employee.find({ status: 'ACTIVE', ...(employeeId === 'ALL' ? {} : { employeeId }) }).select('employeeId name department joiningDate officeId').sort({ employeeId: 1 }).lean();
     if (employeeId !== 'ALL' && !employees.length) return res.status(404).json({ error: 'Active employee not found' });
@@ -104,12 +105,13 @@ router.get('/admin/reports/monthly', requireAuth, requireAdmin, async (req, res,
       Office.find().select('name locationLabel').lean()
     ]);
     const report = buildMonthlyAttendance({ employees, attendance, leaves, holidays, offices, month });
+    if (selectedDate) report.rows = report.rows.filter(row => row.date === selectedDate);
     await audit(req, 'MONTHLY_ATTENDANCE_VIEWED', employeeId, { month, employeeCount: employees.length });
     if (req.query.format === 'csv') {
       await audit(req, 'MONTHLY_ATTENDANCE_EXPORTED', employeeId, { month, employeeCount: employees.length });
       return res.type('text/csv').set('Content-Disposition', `attachment; filename="attendance-${month}-${employeeId.toLowerCase()}.csv"`).send(monthlyCsv(report));
     }
-    res.json({ ...report, employeeId, summary: employeeId === 'ALL' ? null : report.summaries[0] ?? null });
+    res.json({ ...report, selectedDate: selectedDate ?? null, employeeId, summary: employeeId === 'ALL' ? null : report.summaries[0] ?? null });
   } catch(e) { next(e); }
 });
 router.get('/admin/reports/yearly', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = z.string().regex(/^[A-Z]+\d+$/).parse(req.query.employeeId); const year = z.string().regex(/^\d{4}$/).parse(req.query.year); const rows = await Attendance.find({ employeeId, date: { $regex: `^${year}` } }).lean(); const months = Array.from({ length: 12 }, (_, i) => { const prefix = `${year}-${String(i+1).padStart(2,'0')}`; const monthRows = rows.filter((r: any) => r.date.startsWith(prefix)); return { month: prefix, present: monthRows.filter((r:any) => ['PRESENT','LATE'].includes(r.status)).length, late: monthRows.filter((r:any) => r.status === 'LATE').length, hours: Math.round(monthRows.reduce((n:any,r:any) => n + (r.totalWorkingMinutes ?? 0), 0) / 60) }; }); res.json({ employeeId, year, months }); } catch(e) { next(e); } });

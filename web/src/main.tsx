@@ -113,12 +113,12 @@ function AdminMonthlyAttendancePage({ session, onLogout, onNavigate }: { session
   const [error, setError] = useState('');
   const load = async () => {
     setLoading(true); setError('');
-    try { setReport(await api(`/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}`, {}, session)); }
+    try { setReport(await api(`/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}${selectedDate ? `&date=${selectedDate}` : ''}`, {}, session)); }
     catch (e) { setError((e as Error).message); setReport(undefined); }
     finally { setLoading(false); }
   };
   useEffect(() => { void api('/admin/employees', {}, session).then(setEmployees).catch(e => setError(e.message)); }, []);
-  useEffect(() => { if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) void load(); }, [employeeId, month]);
+  useEffect(() => { if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) void load(); }, [employeeId, month, selectedDate]);
   const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
   const hours = (minutes: number) => `${Math.floor((minutes || 0) / 60)}h ${(minutes || 0) % 60}m`;
   const visibleRows = selectedDate ? (report?.rows ?? []).filter((row: any) => row.date === selectedDate) : (report?.rows ?? []);
@@ -137,8 +137,7 @@ function AdminMonthlyAttendancePage({ session, onLogout, onNavigate }: { session
       <label>Day<input type="date" value={selectedDate} min={`${month}-01`} max={`${month}-${new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate().toString().padStart(2, '0')}`} onChange={event => setSelectedDate(event.target.value)} /></label>
     </div><div className="actions"><button onClick={() => { setEmployeeId('ALL'); setEmployeeSearch(''); }}>All Employees</button><button className="primary" onClick={() => void exportCsv()} disabled={loading || !report}>Export CSV / Excel</button></div></div>
     {error && <p className="error">{error}</p>}{loading && <div className="card"><p className="muted">Loading monthly attendance…</p></div>}
-    {!loading && report && <><div className="grid">{(report.summaries ?? []).map((summary: any) => <div className="card stat" key={summary.employeeId}><span>{summary.employeeId} · {summary.name}</span><strong>{summary.attendancePercentage}%</strong><small>{summary.present} present · {summary.absent} absent · {hours(summary.totalWorkingMinutes)}</small></div>)}</div>
-      <div className="card"><h2>Monthly summary</h2><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Employee</th><th>Working days</th><th>Present</th><th>Absent</th><th>Approved leave</th><th>Holidays</th><th>Weekly offs</th><th>Late</th><th>Total hours</th><th>Attendance</th></tr></thead><tbody>{report.summaries.length ? report.summaries.map((summary: any) => <tr key={summary.employeeId}><td>{summary.employeeId}<br />{summary.name}</td><td>{summary.totalWorkingDays}</td><td>{summary.present}</td><td>{summary.absent}</td><td>{summary.onLeave}</td><td>{summary.holidays}</td><td>{summary.weeklyOffs}</td><td>{summary.late}</td><td>{hours(summary.totalWorkingMinutes)}</td><td>{summary.attendancePercentage}%</td></tr>) : <tr><td colSpan={10}>No active employees found.</td></tr>}</tbody></table></div></div>
+    {!loading && report && <>
       <div className="card"><h2>{selectedDate ? `Attendance for ${selectedDate}` : 'Daily attendance details'}</h2><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Employee</th><th>Department</th><th>Punch-in / location</th><th>Punch-out / location</th><th>Total hours</th><th>Status</th></tr></thead><tbody>{visibleRows.length ? visibleRows.map((row: any) => <tr key={`${row.employeeId}-${row.date}`}><td>{row.date}<br />{row.day}</td><td>{row.employeeId}<br />{row.name}</td><td>{row.department || '--'}</td><td>{time(row.punchIn?.timestamp)}<br /><small>{row.punchIn?.locationName || '--'}{row.punchIn?.latitude != null ? ` (${Number(row.punchIn.latitude).toFixed(5)}, ${Number(row.punchIn.longitude).toFixed(5)})` : ''}</small></td><td>{time(row.punchOut?.timestamp)}<br /><small>{row.punchOut?.locationName || '--'}{row.punchOut?.latitude != null ? ` (${Number(row.punchOut.latitude).toFixed(5)}, ${Number(row.punchOut.longitude).toFixed(5)})` : ''}</small></td><td>{hours(row.totalWorkingMinutes)}</td><td>{row.status}</td></tr>) : <tr><td colSpan={7}>{selectedDate ? 'No attendance details for this day.' : 'No attendance details for this month.'}</td></tr>}</tbody></table></div></div>
     </>}
   </Shell>;
