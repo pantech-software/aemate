@@ -45,12 +45,13 @@ router.get('/admin/dashboard', requireAuth, requireAdmin, async (_req, res, next
 
 const reportQuery = (query: any, employeeOnly?: string) => {
   const status = query.status ? z.enum(['DRAFT', 'SUBMITTED']).parse(query.status) : undefined;
+  const source = query.source ? z.enum(['portal', 'whatsapp_migration']).parse(query.source) : undefined;
   const date = query.date ? z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(query.date) : undefined;
   const month = query.month ? z.string().regex(/^\d{4}-\d{2}$/).parse(query.month) : undefined;
   const year = query.year ? z.string().regex(/^\d{4}$/).parse(query.year) : undefined;
   const page = Math.max(1, Number(query.page || 1)); const limit = Math.min(100, Math.max(1, Number(query.limit || 20)));
   const employeeId = employeeOnly || (query.employeeId ? employeeIdSchema.parse(query.employeeId) : undefined);
-  const filter: any = { ...(employeeId ? { employeeId } : {}), ...(status ? { status } : {}), ...(date ? { reportDate: date } : {}), ...(month ? { reportDate: { $regex: `^${month}` } } : {}), ...(year ? { reportDate: { $regex: `^${year}` } } : {}) };
+  const filter: any = { ...(employeeId ? { employeeId } : {}), ...(status ? { status } : {}), ...(source ? { source } : {}), ...(date ? { reportDate: date } : {}), ...(month ? { reportDate: { $regex: `^${month}` } } : {}), ...(year ? { reportDate: { $regex: `^${year}` } } : {}) };
   if (date) filter.reportDate = date;
   return { filter, page, limit };
 };

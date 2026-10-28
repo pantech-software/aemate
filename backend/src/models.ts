@@ -52,8 +52,13 @@ export const EodReport = mongoose.model('EodReport', new Schema({
   title: { type: String, default: '' },
   reportContent: { type: String, required: true },
   status: { type: String, enum: ['DRAFT', 'SUBMITTED'], default: 'DRAFT', index: true },
-  submittedAt: Date
-}, base).index({ employeeId: 1, reportDate: 1 }, { unique: true }).index({ reportDate: 1, status: 1 }));
+  submittedAt: Date,
+  source: { type: String, enum: ['portal', 'whatsapp_migration'], default: 'portal', index: true },
+  sourceMessageTimestamp: Date,
+  sourceSenderName: String,
+  sourceMessageId: { type: String, sparse: true, unique: true },
+  migrationBatchId: String
+}, base).index({ employeeId: 1, reportDate: 1 }, { unique: true }).index({ reportDate: 1, status: 1 }).index({ source: 1, reportDate: 1 }));
 
 const money = { type: Number, min: 0, default: 0 };
 export const EmployeeSalaryStructure = mongoose.model('EmployeeSalaryStructure', new Schema({
