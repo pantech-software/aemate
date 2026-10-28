@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { Router } from 'express';
 import { z } from 'zod';
-import { employeeCreateSchema, employeeIdSchema, loginSchema, employeeLoginSchema, changePasswordSchema, coordinatesSchema, officeSchema, shiftSchema, leaveSchema, holidaySchema, holidayPatchSchema, announcementCreateSchema, announcementPatchSchema, eodReportSchema } from './shared.js';
+import { employeeCreateSchema, employeeIdSchema, loginSchema, employeeLoginSchema, changePasswordSchema, coordinatesSchema, officeSchema, shiftSchema, leaveSchema, employeeLeaveRequestSchema, holidaySchema, holidayPatchSchema, announcementCreateSchema, announcementPatchSchema, eodReportSchema } from './shared.js';
 import { Announcement, Attendance, AttendanceEvent, AuditLog, BiometricAttempt, Employee, EmployeeSalaryStructure, FaceProfile, Holiday, Leave, LocationEvent, Notification, Office, PayrollRecord, Shift, User, EodReport } from './models.js';
 import { audit, requireAdmin, requireAuth, requireEmployee } from './middleware.js';
 import { hashPassword, signAccessToken, signRefreshToken, verifyPassword, verifyRefreshToken } from './security.js';
@@ -13,6 +13,7 @@ import { buildMonthlyAttendance, monthBounds, monthlyCsv } from './services/mont
 
 const router = Router();
 router.get('/employee/leaves', requireAuth, requireEmployee, async (req, res, next) => { try { const leaves = await Leave.find({ employeeId: req.auth!.employeeId }).sort({ startDate: -1, createdAt: -1 }).lean(); res.json(leaves); } catch (e) { next(e); } });
+router.post('/employee/leaves', requireAuth, requireEmployee, async (req, res, next) => { try { const input = parse(employeeLeaveRequestSchema, req.body); const employeeId = req.auth!.employeeId!; const employee = await Employee.findOne({ employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Active employee not found' }); const days = Math.floor((new Date(`${input.endDate}T00:00:00Z`).getTime() - new Date(`${input.startDate}T00:00:00Z`).getTime()) / 86400000) + 1; const leave = await Leave.create({ ...input, employeeId, employeeName: employee.name, status: 'PENDING', days }); await audit(req, 'LEAVE_REQUESTED', employeeId, { leaveId: leave.id, status: 'PENDING' }); res.status(201).json(leave); } catch (e) { next(e); } });
 const parse = <T>(schema: z.ZodType<T>, data: unknown) => { const result = schema.safeParse(data); if (!result.success) throw Object.assign(new Error('Validation failed'), { status: 400, details: result.error.flatten() }); const value: any = result.data; if (value?.startDate && value?.endDate && value.endDate < value.startDate) throw Object.assign(new Error('End date must be on or after start date'), { status: 400 }); if (value?.publishAt && value?.expiresAt && value.expiresAt <= value.publishAt) throw Object.assign(new Error('Expiry must be after publication'), { status: 400 }); return result.data; };
 const validateTargets = async (officeIds: string[] = [], departments: string[] = []) => {
   const offices = officeIds.length ? await Office.find({ _id: { $in: officeIds } }).select('_id').lean() : [];
