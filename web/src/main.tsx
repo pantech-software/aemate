@@ -9,18 +9,49 @@ import EodReportsPage from './EodReportsPage';
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:5000/api';
 
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
+
+// Capture this as soon as the module loads. Chrome may dispatch the event before
+// React effects run, especially after a refresh.
+let deferredInstallPrompt: InstallPromptEvent | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredInstallPrompt = event as InstallPromptEvent;
+    window.dispatchEvent(new Event('ae-install-prompt-available'));
+  });
+}
+
 function InstallPrompt() {
   const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
   const [visible, setVisible] = useState(false);
+  const [showInstructions, setShowInstructions] = useState(false);
   useEffect(() => {
     if (window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone) return;
-    const onBeforeInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event as InstallPromptEvent); setVisible(true); };
-    window.addEventListener('beforeinstallprompt', onBeforeInstall);
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    const syncPrompt = () => { if (deferredInstallPrompt) { setInstallEvent(deferredInstallPrompt); setVisible(true); } };
+    const onInstalled = () => { deferredInstallPrompt = null; setInstallEvent(null); setVisible(false); };
+    syncPrompt();
+    const fallbackTimer = window.setTimeout(() => {
+      if (/Android/i.test(navigator.userAgent) && !deferredInstallPrompt) setVisible(true);
+    }, 1500);
+    window.addEventListener('ae-install-prompt-available', syncPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      window.removeEventListener('ae-install-prompt-available', syncPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
   }, []);
-  if (!visible || !installEvent) return null;
-  const install = async () => { await installEvent.prompt(); const choice = await installEvent.userChoice; if (choice.outcome === 'accepted') setVisible(false); };
-  return <div className="install-prompt" role="dialog" aria-label="Install AE Global Attendance"><div><strong>Install AE Global Attendance</strong><span>Use it like an Android app.</span></div><button className="primary" onClick={() => void install()}>Install</button><button className="install-close" aria-label="Dismiss" onClick={() => setVisible(false)}>×</button></div>;
+  if (!visible) return null;
+  const install = async () => {
+    if (!installEvent) { setShowInstructions(true); return; }
+    await installEvent.prompt();
+    const choice = await installEvent.userChoice;
+    deferredInstallPrompt = null;
+    setInstallEvent(null);
+    if (choice.outcome === 'accepted') setVisible(false);
+    else setShowInstructions(true);
+  };
+  return <div className="install-prompt" role="dialog" aria-label="Install AE Global Attendance"><div><strong>Install AE Global Attendance</strong><span>{showInstructions ? 'Chrome menu ⋮ → Add to Home screen' : 'Use it like an Android app.'}</span></div><button className="primary" onClick={() => void install()}>{showInstructions ? 'How to install' : 'Install'}</button><button className="install-close" aria-label="Dismiss" onClick={() => setVisible(false)}>×</button></div>;
 }
 export type Session = { accessToken: string; refreshToken: string; role: 'ADMIN' | 'EMPLOYEE'; employeeId?: string; mustChangePassword?: boolean };
 type Point = { latitude: number; longitude: number; accuracy: number };
