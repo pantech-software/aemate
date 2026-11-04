@@ -66,7 +66,40 @@ router.delete('/admin/eod-reports/:reportId', requireAuth, requireAdmin, async (
 router.get('/admin/attendance', requireAuth, requireAdmin, async (req, res, next) => { try { const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(req.query.date ?? new Date().toISOString().slice(0,10)); const [employees, attendance, offices] = await Promise.all([Employee.find({ status: 'ACTIVE' }).select('employeeId name department designation').sort({ employeeId: 1 }).lean(), Attendance.find({ date }).lean(), Office.find().select('name locationLabel').lean()]); const officeLabels = new Map(offices.map((office: any) => [String(office._id), office.locationLabel || office.name])); const byEmployee = new Map(attendance.map((row: any) => [row.employeeId, row])); const withLocationName = (entry: any) => entry ? { ...entry, locationName: entry.locationName || entry.locationLabel || officeLabels.get(String(entry.officeId)) || 'Office location' } : entry; res.json({ date, rows: employees.map((employee: any) => { const row = byEmployee.get(employee.employeeId); return { employeeId: employee.employeeId, name: employee.name, department: employee.department, designation: employee.designation, attendance: row ? { ...row, punchIn: withLocationName(row.punchIn), punchOut: withLocationName(row.punchOut) } : null }; }) }); } catch(e) { next(e); } });
 router.post('/admin/employees', requireAuth, requireAdmin, async (req, res, next) => { try { const input = parse(employeeCreateSchema, req.body); const employee = await Employee.create(input); await User.create({ loginId: input.employeeId, employeeId: input.employeeId, passwordHash: await hashPassword(input.employeeId), role: 'EMPLOYEE', mustChangePassword: true }); await audit(req, 'EMPLOYEE_CREATED', input.employeeId); res.status(201).json({ employee, initialPassword: input.employeeId }); } catch (e) { next(e); } });
 router.post('/admin/employees/:employeeId/reset-password', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId; const employee = await Employee.findOne({ employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Active employee not found' }); const user = await User.findOneAndUpdate({ loginId: employeeId, role: 'EMPLOYEE' }, { passwordHash: await hashPassword(employeeId), mustChangePassword: true }, { new: true }); if (!user) return res.status(404).json({ error: 'Employee login account not found' }); await audit(req, 'EMPLOYEE_PASSWORD_RESET', employeeId); res.json({ ok: true, initialPassword: employeeId }); } catch (e) { next(e); } });
-router.patch('/admin/employees/:employeeId', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId; const input = parse(employeeCreateSchema.omit({ employeeId: true }).partial(), req.body); const employee = await Employee.findOneAndUpdate({ employeeId }, { $set: input }, { new: true, runValidators: true }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await audit(req, 'EMPLOYEE_UPDATED', employeeId, { fields: Object.keys(input) }); res.json({ employee }); } catch (e) { next(e); } });
+router.patch('/admin/employees/:employeeId', requireAuth, requireAdmin, async (req, res, next) => { try {
+  const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId;
+  const input = parse(employeeCreateSchema.partial(), req.body);
+  const nextEmployeeId = input.employeeId || employeeId;
+  const current = await Employee.findOne({ employeeId }).lean();
+  if (!current) return res.status(404).json({ error: 'Employee not found' });
+  if (nextEmployeeId !== employeeId) {
+    const [duplicateEmployee, duplicateUser, attendanceConflict, reportConflict, payrollConflict] = await Promise.all([
+      Employee.findOne({ employeeId: nextEmployeeId, _id: { $ne: current._id } }).select('_id').lean(),
+      User.findOne({ $or: [{ loginId: nextEmployeeId }, { employeeId: nextEmployeeId }], _id: { $ne: current._id } }).select('_id').lean(),
+      Attendance.exists({ employeeId: nextEmployeeId }),
+      EodReport.exists({ employeeId: nextEmployeeId }),
+      PayrollRecord.exists({ employeeId: nextEmployeeId })
+    ]);
+    if (duplicateEmployee || duplicateUser) return res.status(409).json({ error: 'That employee ID is already in use' });
+    if (attendanceConflict || reportConflict || payrollConflict) return res.status(409).json({ error: 'The new employee ID already has historical records; choose an unused ID' });
+    await Promise.all([
+      User.updateOne({ loginId: employeeId, role: 'EMPLOYEE' }, { $set: { loginId: nextEmployeeId, employeeId: nextEmployeeId } }),
+      FaceProfile.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      BiometricAttempt.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      Attendance.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      Leave.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      AttendanceEvent.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      LocationEvent.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      Notification.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      EodReport.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      EmployeeSalaryStructure.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      PayrollRecord.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } })
+    ]);
+  }
+  const employee = await Employee.findOneAndUpdate({ employeeId }, { $set: { ...input, employeeId: nextEmployeeId } }, { new: true, runValidators: true }).lean();
+  await audit(req, 'EMPLOYEE_UPDATED', nextEmployeeId, { previousEmployeeId: employeeId, fields: Object.keys(input) });
+  res.json({ employee });
+} catch (e) { next(e); } });
 router.delete('/admin/employees/:employeeId', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId; const employee = await Employee.findOne({ employeeId }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await audit(req, 'EMPLOYEE_DELETED', employeeId, { biometricDataDeleted: true, attendanceHistoryPreserved: true }); await Promise.all([Employee.deleteOne({ employeeId }), User.deleteOne({ loginId: employeeId, role: 'EMPLOYEE' }), FaceProfile.deleteOne({ employeeId }), BiometricAttempt.deleteMany({ employeeId })]); res.json({ ok: true, employeeId }); } catch (e) { next(e); } });
 router.patch('/admin/employees/:employeeId/status', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId; const status = z.enum(['ACTIVE','DISABLED']).parse(req.body.status); const employee = await Employee.findOneAndUpdate({ employeeId }, { status }, { new: true }); await User.updateOne({ loginId: employeeId }, { status }); await audit(req, 'EMPLOYEE_STATUS_CHANGED', employeeId, { status }); res.json(employee); } catch (e) { next(e); } });
 router.get('/admin/offices', requireAuth, requireAdmin, async (_req, res, next) => { try { res.json(await Office.find().sort({ createdAt: -1 }).lean()); } catch (e) { next(e); } });
