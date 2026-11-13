@@ -64,7 +64,7 @@ const money = { type: Number, min: 0, default: 0 };
 export const EmployeeSalaryStructure = mongoose.model('EmployeeSalaryStructure', new Schema({
   employeeId: { type: String, required: true, index: true }, effectiveFrom: { type: String, required: true }, currency: { type: String, required: true, default: 'INR' },
   basicSalary: money, hra: money, otherAllowances: money, bonus: money, overtime: money, otherEarnings: money,
-  pf: money, professionalTax: money, tds: money, otherDeductions: money, paymentMethod: String, paymentReference: String,
+  pf: money, professionalTax: money, tds: money, otherDeductions: money, lopDays: { type: Number, min: 0, default: 0 }, paymentMethod: String, paymentReference: String,
   createdBy: String
 }, base).index({ employeeId: 1, effectiveFrom: -1 }));
 

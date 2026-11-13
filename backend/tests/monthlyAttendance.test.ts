@@ -43,4 +43,9 @@ describe('monthly attendance calculation', () => {
     expect(report.summaries[0]).toMatchObject({ incompleteAttendanceDays: 1, absent: 26, lopDays: 26 });
     expect(report.rows.find(row => row.date === '2026-01-05').status).toBe('INCOMPLETE');
   });
+
+  it('keeps 10:10 on time and marks 10:11 late', () => {
+    const report = buildMonthlyAttendance({ month: '2026-01', employees: [{ employeeId: 'AE100', name: 'A' }], attendance: [{ employeeId: 'AE100', date: '2026-01-05', status: 'PRESENT', punchIn: { timestamp: '2026-01-05T04:40:00Z' }, punchOut: { timestamp: '2026-01-05T13:00:00Z' }, totalWorkingMinutes: 500 }, { employeeId: 'AE100', date: '2026-01-06', status: 'PRESENT', punchIn: { timestamp: '2026-01-06T04:41:00Z' }, punchOut: { timestamp: '2026-01-06T13:00:00Z' }, totalWorkingMinutes: 499 }], leaves: [], holidays: [] });
+    expect(report.summaries[0]).toMatchObject({ lateMarks: 1, present: 2 });
+  });
 });

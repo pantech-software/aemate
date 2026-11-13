@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import type { Session } from './main';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: typeof import('./main').api; Shell: typeof import('./main').Shell };
-const fields = ['basicSalary', 'hra', 'otherAllowances', 'bonus', 'overtime', 'otherEarnings', 'pf', 'professionalTax', 'tds'];
-const fieldLabels: Record<string, string> = { basicSalary: 'Basic salary', hra: 'HRA', otherAllowances: 'Other allowances', bonus: 'Bonus', overtime: 'Overtime', otherEarnings: 'Other earnings', pf: 'PF deduction amount', professionalTax: 'Professional tax', tds: 'TDS' };
+const fields = ['basicSalary', 'hra', 'otherAllowances', 'bonus', 'overtime', 'otherEarnings', 'pf', 'professionalTax', 'tds', 'lopDays'];
+const fieldLabels: Record<string, string> = { basicSalary: 'Basic salary', hra: 'HRA', otherAllowances: 'Other allowances', bonus: 'Bonus', overtime: 'Overtime', otherEarnings: 'Other earnings', pf: 'PF deduction amount', professionalTax: 'Professional tax', tds: 'TDS', lopDays: 'LOP days' };
 
 async function downloadSlip(session: Session, id: string, employee: boolean, name: string) {
   const base = import.meta.env.VITE_API_URL ?? 'http://localhost:5000/api';

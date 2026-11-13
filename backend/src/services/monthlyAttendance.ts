@@ -79,7 +79,7 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
       const leave = employeeLeaves.find(item => overlaps(date, item));
       let status = attendance?.status;
       const punchInMinutes = punchMinutes(attendance?.punchIn);
-      if (punchInMinutes !== undefined) { if (!attendance?.punchOut) status = 'INCOMPLETE'; else if (punchInMinutes > 720) status = 'ABSENT'; else if (punchInMinutes > 630) status = 'HALF_DAY'; else if (punchInMinutes > 600) { status = 'LATE'; late++; const missed = punchInMinutes - 600; const worked = Number(attendance?.totalWorkingMinutes ?? 0); compensatedLateMinutes += Math.min(missed, Math.max(0, worked - 480)); uncompensatedLateMinutes += Math.max(0, missed - Math.max(0, worked - 480)); } else status = 'PRESENT'; }
+      if (punchInMinutes !== undefined) { if (!attendance?.punchOut) status = 'INCOMPLETE'; else if (punchInMinutes > 720) status = 'ABSENT'; else if (punchInMinutes > 630) status = 'HALF_DAY'; else if (punchInMinutes > 610) { status = 'LATE'; late++; const missed = punchInMinutes - 610; const worked = Number(attendance?.totalWorkingMinutes ?? 0); compensatedLateMinutes += Math.min(missed, Math.max(0, worked - 480)); uncompensatedLateMinutes += Math.max(0, missed - Math.max(0, worked - 480)); } else status = 'PRESENT'; }
       if (holiday) { status = 'HOLIDAY'; holidays++; }
       else if (weekend(date)) { status = 'WEEKLY_OFF'; weeklyOffs++; }
       else if (leave) { status = 'ON_LEAVE'; onLeave++; if (leave.leaveType === 'UNPAID') { unpaidLeave++; lopDays++; } else paidLeave++; }
