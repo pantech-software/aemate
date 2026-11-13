@@ -12,4 +12,4 @@ html,body,#root{min-height:100%;width:100%}
 .payroll-page input[type=number]::-webkit-inner-spin-button,.payroll-page input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.payroll-page input[type=number]{-moz-appearance:textfield}
 .payroll-page input[type=number]::-webkit-inner-spin-button,.payroll-page input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.payroll-page input[type=number]{-moz-appearance:textfield}input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}input[type=number]{-moz-appearance:textfield}
 .manual-payroll h2,.manual-payroll>p,.manual-payroll .employee-form,.manual-payroll>button{display:none}.manual-payroll{margin-top:-28px;border-top:0;border-radius:0 0 18px 18px;box-shadow:0 12px 32px #1b365d0d}
-.manual-payroll{display:block!important;padding:0;background:transparent;border:0;box-shadow:none}.manual-payroll .lop-deduction-box{margin-top:0}
+.manual-payroll{display:none!important}
