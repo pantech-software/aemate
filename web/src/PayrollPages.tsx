@@ -23,6 +23,7 @@ export default function PayrollPage({ session, onLogout, onNavigate, api, Shell,
   const manualCalendarDays = period ? new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).getUTCDate() : 0;
   const manualDailySalary = manualCalendarDays ? Number(manual.gross || 0) / manualCalendarDays : 0;
   const manualLopDeduction = manualDailySalary * Number(manual.lop || 0);
+  useEffect(() => { if (!Number.isInteger(manual.lop)) setManual(current => ({ ...current, lop: Math.max(0, Math.round(current.lop)) })); }, [manual.lop]);
   const transition = async (id: string, action: string) => { try { await api(`/admin/payroll/${id}/${action}`, { method: 'POST' }, session); await load(); } catch (e) { setError((e as Error).message); } };
   const download = (id: string, employeeDownload: boolean, name: string) => { setError(''); void downloadSlip(session, id, employeeDownload, name).catch(e => setError(`PDF download failed: ${(e as Error).message}`)); };
   const deletePayroll = async (row: any) => { if (!window.confirm(`Delete the ${row.period} salary slip for ${row.employeeSnapshot?.name || row.employeeId}?`)) return; try { await api(`/admin/payroll/${row._id}`, { method: 'DELETE' }, session); setMessage('Salary slip deleted.'); await load(); } catch (e) { setError((e as Error).message); } };
