@@ -75,5 +75,6 @@ export const PayrollRecord = mongoose.model('PayrollRecord', new Schema({
   basicSalary: payrollComponent, allowances: payrollComponent, bonus: payrollComponent, otherEarnings: payrollComponent, grossEarnings: payrollComponent,
   pf: payrollComponent, professionalTax: payrollComponent, tds: payrollComponent, otherDeductions: payrollComponent, totalDeductions: payrollComponent, netSalary: payrollComponent,
   status: { type: String, enum: ['DRAFT', 'GENERATED', 'APPROVED', 'PUBLISHED'], default: 'GENERATED' }, reviewRequired: { type: Boolean, default: false }, reviewReason: String,
-  payableDays: Number, workingDays: Number, salarySlipReference: String, generatedAt: Date, approvedAt: Date, publishedAt: Date, approvedBy: String, publishedBy: String
+  totalCalendarDays: Number, weeklyOffDays: Number, workingDays: Number, presentDays: Number, absentDays: Number, halfDays: Number, paidLeaveDays: Number, unpaidLeaveDays: Number, holidayDays: Number, lopDays: Number, dailySalary: payrollComponent, lopDeduction: payrollComponent,
+  attendanceSnapshot: Schema.Types.Mixed, payableDays: Number, salarySlipReference: String, generatedAt: Date, approvedAt: Date, publishedAt: Date, approvedBy: String, publishedBy: String
 }, base).index({ employeeId: 1, period: 1 }, { unique: true }).index({ period: 1, status: 1 }));

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 export type SalaryValues = {
   basicSalary: number; hra: number; otherAllowances: number; bonus: number; overtime: number; otherEarnings: number;
   pf: number; professionalTax: number; tds: number; otherDeductions: number;
+  totalCalendarDays?: number; lopDays?: number;
 };
 
 export const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -14,7 +15,13 @@ export function calculatePayroll(input: SalaryValues) {
   const grossEarnings = roundMoney(basicSalary + allowances + bonus + otherEarnings);
   const pf = roundMoney(input.pf); const professionalTax = roundMoney(input.professionalTax); const tds = roundMoney(input.tds); const otherDeductions = roundMoney(input.otherDeductions);
   const totalDeductions = roundMoney(pf + professionalTax + tds + otherDeductions);
-  return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, netSalary: roundMoney(grossEarnings - totalDeductions) };
+  const hasAttendance = input.totalCalendarDays !== undefined || input.lopDays !== undefined;
+  if (!hasAttendance) return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, netSalary: roundMoney(grossEarnings - totalDeductions) };
+  const totalCalendarDays = Math.max(1, Math.trunc(input.totalCalendarDays || 0));
+  const lopDays = roundMoney(Math.max(0, input.lopDays || 0));
+  const dailySalary = roundMoney(grossEarnings / totalCalendarDays);
+  const lopDeduction = roundMoney(dailySalary * lopDays);
+  return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, totalCalendarDays, lopDays, dailySalary, lopDeduction, netSalary: roundMoney(grossEarnings - totalDeductions - lopDeduction) };
 }
 
 const pdfEscape = (value: string) => value.replace(/\\/g, '\\\\').replace(/[()]/g, match => `\\${match}`).replace(/[^\x20-\x7E]/g, '');
@@ -38,12 +45,12 @@ export function salarySlipPdf(data: any) {
   };
   content.push('q 502 0 0 133 55 700 cm /Img1 Do Q');
   centered('Abroad Eduversity Global Group', 685, 11, true); centered(`Salary Slip ${period}`, 670, 10, true);
-  const details = [['Associate Code', data.employeeId || '-', 'Employee Name', name], ['Designation', data.employeeSnapshot?.designation || '-', 'Department', data.employeeSnapshot?.department || '-'], ['Location', data.employeeSnapshot?.location || '-', 'Gender', data.employeeSnapshot?.gender || '-'], ['Joining Date', data.employeeSnapshot?.joiningDate || '-', 'Days Worked', String(data.daysWorked ?? '-')], ['LOP', data.lop ?? '-', 'Bank Name', data.bankName || '-'], ['Bank Account No.', data.bankAccountNo || '-', 'Aadhaar No.', data.aadhaarNo || '-']];
+  const details = [['Associate Code', data.employeeId || '-', 'Employee Name', name], ['Designation', data.employeeSnapshot?.designation || '-', 'Department', data.employeeSnapshot?.department || '-'], ['Calendar Days', String(data.totalCalendarDays ?? '-'), 'Weekly Off / Holidays', `${data.weeklyOffDays ?? 0} / ${data.holidayDays ?? 0}`], ['Working / Present', `${data.workingDays ?? '-'} / ${data.presentDays ?? '-'}`, 'Paid / Unpaid Leave', `${data.paidLeaveDays ?? 0} / ${data.unpaidLeaveDays ?? 0}`], ['LOP Days', String(data.lopDays ?? data.lop ?? 0), 'Daily Salary', money(currency, data.dailySalary)], ['Bank Account No.', data.bankAccountNo || '-', 'Aadhaar No.', data.aadhaarNo || '-']];
   table(55, 523, [145, 106, 145, 106], [18, 18, 18, 18, 18, 18], details, new Set([0, 1, 2, 3, 4, 5]));
   rect(55, 649, 502, 22, true); centered('Employee Details', 656, 10, true); rect(55, 627, 502, 22, true); centered('ABROAD EDUVERSITY GLOBAL GROUP BY VEDVYOM OVERSEAS SOLUTIONS PRIVATE LIMITED', 634, 8.2, true);
   const earnings = [['Basic Salary', money(currency, data.basicSalary), money(currency, data.basicSalary), money(currency, 0)], ['HRA Allowance', money(currency, data.salarySnapshot?.hra), money(currency, data.salarySnapshot?.hra), money(currency, 0)], ['Other Allowance', money(currency, data.salarySnapshot?.otherAllowances), money(currency, data.salarySnapshot?.otherAllowances), money(currency, 0)], ['Bonus / Overtime', money(currency, Number(data.bonus || 0) + Number(data.salarySnapshot?.overtime || 0)), money(currency, Number(data.bonus || 0) + Number(data.salarySnapshot?.overtime || 0)), money(currency, 0)], ['Gross Earnings', money(currency, data.grossEarnings), money(currency, data.grossEarnings), money(currency, 0)], ['Professional Tax Deduction', money(currency, data.professionalTax), money(currency, data.professionalTax), money(currency, 0)], ['Net Salary Received', money(currency, data.netSalary), money(currency, data.netSalary), money(currency, 0)]];
   rect(55, 315, 502, 190); rect(55, 483, 502, 22, true); centered('Earnings', 490, 10, true); table(55, 315, [250, 84, 84, 84], [22, 22, 22, 22, 22, 22, 22, 22], [['Component', 'Actual', 'Paid', 'Arrears'], ...earnings], new Set([0, 5, 6, 7]));
-  const deductions = [['PF', money(currency, data.pf), '', ''], ['Professional Tax', money(currency, data.professionalTax), '', ''], ['TDS', money(currency, data.tds), '', ''], ['Other Deductions', money(currency, data.otherDeductions), '', ''], ['Total Deductions', money(currency, data.totalDeductions), '', '']]; rect(55, 176, 502, 117); rect(55, 271, 502, 22, true); centered('Deductions', 278, 10, true); table(55, 176, [250, 84, 84, 84], [22, 19, 19, 19, 19, 19], [['Component', 'Amount', '', ''], ...deductions], new Set([0, 1, 2, 3, 4, 5]));
+  const deductions = [['PF', money(currency, data.pf), '', ''], ['Professional Tax', money(currency, data.professionalTax), '', ''], ['TDS', money(currency, data.tds), '', ''], ['Other Deductions', money(currency, data.otherDeductions), '', ''], ['LOP Deduction', money(currency, data.lopDeduction), '', ''], ['Total Deductions', money(currency, Number(data.totalDeductions || 0) + Number(data.lopDeduction || 0)), '', '']]; rect(55, 157, 502, 136); rect(55, 271, 502, 22, true); centered('Deductions', 278, 10, true); table(55, 157, [250, 84, 84, 84], [22, 19, 19, 19, 19, 19, 19], [['Component', 'Amount', '', ''], ...deductions], new Set([0, 1, 2, 3, 4, 5, 6]));
   rect(55, 135, 502, 32, true); text('Net Salary Credited', 70, 147, 10, true); right(money(currency, data.netSalary), 540, 147, 10, true); text('Amount in Words: ________________________________', 70, 119, 9, true); centered('This salary slip is not valid if this has no authorized signature for validation', 96, 8.5, true);
   content.push('q 48 0 0 28 282 45 cm /Img2 Do Q'); text(new Date().toLocaleDateString('en-GB'), 293, 32, 9, true); centered('Signature and Date', 18, 9, true); content.push('q 18 0 0 18 535 684 cm /Img3 Do Q');
   const stream = content.join('\n');

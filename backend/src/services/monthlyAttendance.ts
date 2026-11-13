@@ -37,7 +37,7 @@ function dateOnly(value: Date | string | undefined): string | undefined {
 
 function between(date: string, start: string, end: string) { return date >= start && date <= end; }
 function overlaps(date: string, leave: any) { return date >= leave.startDate && date <= leave.endDate; }
-function weekend(date: string) { const day = new Date(`${date}T00:00:00Z`).getUTCDay(); return day === 0 || day === 6; }
+function weekend(date: string) { return new Date(`${date}T00:00:00Z`).getUTCDay() === 0; }
 function holidayApplies(holiday: any, employee: MonthlyEmployee) {
   const offices = (holiday.officeIds ?? []).map((id: unknown) => String(id));
   return (!offices.length || offices.includes(String(employee.officeId))) && (!holiday.departments?.length || holiday.departments.includes(employee.department));
@@ -64,29 +64,31 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
     const employeeStart = joined && joined > start ? joined : start;
     const employeeAttendance = attendanceByEmployee.get(employee.employeeId) ?? new Map();
     const employeeLeaves = input.leaves.filter(leave => leave.employeeId === employee.employeeId && leave.status === 'APPROVED');
-    let totalWorkingDays = 0, present = 0, absent = 0, onLeave = 0, holidays = 0, weeklyOffs = 0, late = 0, totalWorkingMinutes = 0;
+    let totalWorkingDays = 0, present = 0, halfDays = 0, absent = 0, paidLeave = 0, unpaidLeave = 0, onLeave = 0, holidays = 0, weeklyOffs = 0, late = 0, totalWorkingMinutes = 0, lopDays = 0;
+    const today = new Date().toISOString().slice(0, 10);
 
     for (const date of dates) {
       if (date < employeeStart || date > end) continue;
+      if (date > today) continue;
       const attendance = employeeAttendance.get(date);
       const holiday = input.holidays.find(item => item.status === 'ACTIVE' && between(date, item.startDate, item.endDate) && holidayApplies(item, employee));
       const leave = employeeLeaves.find(item => overlaps(date, item));
       let status = attendance?.status;
       if (holiday) { status = 'HOLIDAY'; holidays++; }
       else if (weekend(date)) { status = 'WEEKLY_OFF'; weeklyOffs++; }
-      else if (leave) { status = 'ON_LEAVE'; onLeave++; }
-      else if (!status) { status = 'ABSENT'; absent++; }
-      else if (!WORKING_STATUSES.has(status)) { status = 'ABSENT'; absent++; }
+      else if (leave) { status = 'ON_LEAVE'; onLeave++; if (leave.leaveType === 'UNPAID') { unpaidLeave++; lopDays++; } else paidLeave++; }
+      else if (!status) { status = 'ABSENT'; absent++; lopDays++; }
+      else if (!WORKING_STATUSES.has(status) || status === 'INCOMPLETE' || status === 'ABSENT') { status = 'ABSENT'; absent++; lopDays++; }
+      else if (status === 'HALF_DAY') { present += 0.5; halfDays++; lopDays += 0.5; }
       else if (PRESENT_STATUSES.has(status)) present++;
-      else if (status === 'ABSENT') absent++;
 
-      if (!holiday && !weekend(date) && !leave) totalWorkingDays++;
+      if (!holiday && !weekend(date)) totalWorkingDays++;
       if (attendance?.status === 'LATE') late++;
       totalWorkingMinutes += Number(attendance?.totalWorkingMinutes ?? 0);
       rows.push({ date, day: new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }), employeeId: employee.employeeId, name: employee.name, department: employee.department, punchIn: locationName(attendance?.punchIn, offices), punchOut: locationName(attendance?.punchOut, offices), totalWorkingMinutes: attendance?.totalWorkingMinutes ?? 0, status });
     }
 
-    summaries.push({ employeeId: employee.employeeId, name: employee.name, department: employee.department, totalWorkingDays, present, absent, onLeave, holidays, weeklyOffs, late, totalWorkingMinutes, attendancePercentage: totalWorkingDays ? Math.round((present / totalWorkingDays) * 10000) / 100 : 0 });
+    summaries.push({ employeeId: employee.employeeId, name: employee.name, department: employee.department, totalCalendarDays: dates.length, totalWorkingDays, present, presentDays: present, halfDays, absent, paidLeave, paidLeaveDays: paidLeave, unpaidLeave, unpaidLeaveDays: unpaidLeave, onLeave, holidays, totalHolidays: holidays, weeklyOffs, sundays: weeklyOffs, lopDays, late, totalWorkingMinutes, attendancePercentage: totalWorkingDays ? Math.round((present / totalWorkingDays) * 10000) / 100 : 0 });
   }
   return { month: input.month, summaries, rows };
 }
