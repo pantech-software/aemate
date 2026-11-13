@@ -52,12 +52,12 @@ describe('monthly attendance calculation', () => {
   it('converts exactly three late marks into one half day', () => {
     const attendance = [5, 6, 7].map(day => ({ employeeId: 'AE100', date: `2026-01-${String(day).padStart(2, '0')}`, status: 'LATE', totalWorkingMinutes: 480 }));
     const summary = buildMonthlyAttendance({ month: '2026-01', employees: [{ employeeId: 'AE100', name: 'A' }], attendance, leaves: [], holidays: [] }).summaries[0];
-    expect(summary).toMatchObject({ lateMarks: 3, halfDays: 1, absent: 24 });
+    expect(summary).toMatchObject({ lateMarks: 3, halfDays: 1, absent: 24, lopDays: 24.5 });
   });
 
   it('converts four late marks into one full absent day, not an extra half day', () => {
     const attendance = [5, 6, 7, 8].map(day => ({ employeeId: 'AE100', date: `2026-01-${String(day).padStart(2, '0')}`, status: 'LATE', totalWorkingMinutes: 480 }));
     const summary = buildMonthlyAttendance({ month: '2026-01', employees: [{ employeeId: 'AE100', name: 'A' }], attendance, leaves: [], holidays: [] }).summaries[0];
-    expect(summary).toMatchObject({ lateMarks: 4, halfDays: 0, absent: 24 });
+    expect(summary).toMatchObject({ lateMarks: 4, halfDays: 0, absent: 24, lopDays: 24 });
   });
 });

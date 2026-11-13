@@ -96,7 +96,7 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
     }
 
     const lateAdjustment = late >= 4 ? 1 : late >= 3 ? 0.5 : 0;
-    absent += lateAdjustment === 1 ? 1 : 0; halfDays += lateAdjustment === 0.5 ? 1 : 0;
+    absent += lateAdjustment === 1 ? 1 : 0; halfDays += lateAdjustment === 0.5 ? 1 : 0; lopDays += lateAdjustment;
     summaries.push({ employeeId: employee.employeeId, name: employee.name, department: employee.department, totalCalendarDays: dates.length, totalWorkingDays, present, presentDays: present, halfDays, absent, incompleteAttendance, incompleteAttendanceDays: incompleteAttendance, paidLeave, paidLeaveDays: paidLeave, unpaidLeave, unpaidLeaveDays: unpaidLeave, onLeave, holidays, totalHolidays: holidays, weeklyOffs, sundays: weeklyOffs, lopDays, late, lateMarks: late, compensatedLateMinutes, uncompensatedLateMinutes, totalWorkingMinutes, attendancePercentage: totalWorkingDays ? Math.round((present / totalWorkingDays) * 10000) / 100 : 0 });
   }
   return { month: input.month, summaries, rows };
