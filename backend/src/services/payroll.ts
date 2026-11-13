@@ -4,6 +4,7 @@ export type SalaryValues = {
   basicSalary: number; hra: number; otherAllowances: number; bonus: number; overtime: number; otherEarnings: number;
   pf: number; professionalTax: number; tds: number; otherDeductions: number;
   totalCalendarDays?: number; lopDays?: number;
+  monthlyGrossSalary?: number; manualLopDays?: number;
 };
 
 export const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -12,13 +13,14 @@ export function calculatePayroll(input: SalaryValues) {
   const allowances = roundMoney(input.hra + input.otherAllowances + input.overtime);
   const bonus = roundMoney(input.bonus);
   const otherEarnings = roundMoney(input.otherEarnings);
-  const grossEarnings = roundMoney(basicSalary + allowances + bonus + otherEarnings);
+  const configuredGross = roundMoney(basicSalary + allowances + bonus + otherEarnings);
+  const grossEarnings = input.monthlyGrossSalary !== undefined ? roundMoney(Math.max(0, input.monthlyGrossSalary)) : configuredGross;
   const pf = roundMoney(input.pf); const professionalTax = roundMoney(input.professionalTax); const tds = roundMoney(input.tds); const otherDeductions = roundMoney(input.otherDeductions);
   const totalDeductions = roundMoney(pf + professionalTax + tds + otherDeductions);
   const hasAttendance = input.totalCalendarDays !== undefined || input.lopDays !== undefined;
   if (!hasAttendance) return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, netSalary: roundMoney(grossEarnings - totalDeductions) };
   const totalCalendarDays = Math.max(1, Math.trunc(input.totalCalendarDays || 0));
-  const lopDays = roundMoney(Math.max(0, input.lopDays || 0));
+  const lopDays = roundMoney(Math.max(0, input.manualLopDays ?? input.lopDays ?? 0));
   const dailySalary = roundMoney(grossEarnings / totalCalendarDays);
   const lopDeduction = roundMoney(dailySalary * lopDays);
   return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, totalCalendarDays, lopDays, dailySalary, lopDeduction, netSalary: roundMoney(grossEarnings - totalDeductions - lopDeduction) };
