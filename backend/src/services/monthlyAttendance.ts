@@ -3,6 +3,7 @@ export type MonthlyEmployee = {
   name: string;
   department?: string;
   joiningDate?: Date | string;
+  leavingDate?: Date | string;
   officeId?: unknown;
 };
 
@@ -61,14 +62,16 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
   const rows: any[] = [];
   for (const employee of input.employees) {
     const joined = dateOnly(employee.joiningDate);
+    const left = dateOnly(employee.leavingDate);
     const employeeStart = joined && joined > start ? joined : start;
+    const employeeEnd = left && left < end ? left : end;
     const employeeAttendance = attendanceByEmployee.get(employee.employeeId) ?? new Map();
     const employeeLeaves = input.leaves.filter(leave => leave.employeeId === employee.employeeId && leave.status === 'APPROVED');
-    let totalWorkingDays = 0, present = 0, halfDays = 0, absent = 0, paidLeave = 0, unpaidLeave = 0, onLeave = 0, holidays = 0, weeklyOffs = 0, late = 0, totalWorkingMinutes = 0, lopDays = 0;
+    let totalWorkingDays = 0, present = 0, halfDays = 0, absent = 0, incompleteAttendance = 0, paidLeave = 0, unpaidLeave = 0, onLeave = 0, holidays = 0, weeklyOffs = 0, late = 0, totalWorkingMinutes = 0, lopDays = 0;
     const today = new Date().toISOString().slice(0, 10);
 
     for (const date of dates) {
-      if (date < employeeStart || date > end) continue;
+      if (date < employeeStart || date > employeeEnd) continue;
       if (date > today) continue;
       const attendance = employeeAttendance.get(date);
       const holiday = input.holidays.find(item => item.status === 'ACTIVE' && between(date, item.startDate, item.endDate) && holidayApplies(item, employee));
@@ -78,7 +81,8 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
       else if (weekend(date)) { status = 'WEEKLY_OFF'; weeklyOffs++; }
       else if (leave) { status = 'ON_LEAVE'; onLeave++; if (leave.leaveType === 'UNPAID') { unpaidLeave++; lopDays++; } else paidLeave++; }
       else if (!status) { status = 'ABSENT'; absent++; lopDays++; }
-      else if (!WORKING_STATUSES.has(status) || status === 'INCOMPLETE' || status === 'ABSENT') { status = 'ABSENT'; absent++; lopDays++; }
+      else if (status === 'INCOMPLETE') { incompleteAttendance++; }
+      else if (!WORKING_STATUSES.has(status) || status === 'ABSENT') { status = 'ABSENT'; absent++; lopDays++; }
       else if (status === 'HALF_DAY') { present += 0.5; halfDays++; lopDays += 0.5; }
       else if (PRESENT_STATUSES.has(status)) present++;
 
@@ -88,7 +92,7 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
       rows.push({ date, day: new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }), employeeId: employee.employeeId, name: employee.name, department: employee.department, punchIn: locationName(attendance?.punchIn, offices), punchOut: locationName(attendance?.punchOut, offices), totalWorkingMinutes: attendance?.totalWorkingMinutes ?? 0, status });
     }
 
-    summaries.push({ employeeId: employee.employeeId, name: employee.name, department: employee.department, totalCalendarDays: dates.length, totalWorkingDays, present, presentDays: present, halfDays, absent, paidLeave, paidLeaveDays: paidLeave, unpaidLeave, unpaidLeaveDays: unpaidLeave, onLeave, holidays, totalHolidays: holidays, weeklyOffs, sundays: weeklyOffs, lopDays, late, totalWorkingMinutes, attendancePercentage: totalWorkingDays ? Math.round((present / totalWorkingDays) * 10000) / 100 : 0 });
+    summaries.push({ employeeId: employee.employeeId, name: employee.name, department: employee.department, totalCalendarDays: dates.length, totalWorkingDays, present, presentDays: present, halfDays, absent, incompleteAttendance, incompleteAttendanceDays: incompleteAttendance, paidLeave, paidLeaveDays: paidLeave, unpaidLeave, unpaidLeaveDays: unpaidLeave, onLeave, holidays, totalHolidays: holidays, weeklyOffs, sundays: weeklyOffs, lopDays, late, totalWorkingMinutes, attendancePercentage: totalWorkingDays ? Math.round((present / totalWorkingDays) * 10000) / 100 : 0 });
   }
   return { month: input.month, summaries, rows };
 }
