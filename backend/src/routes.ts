@@ -172,11 +172,11 @@ router.post('/attendance/unrestricted/:type', requireAuth, requireEmployee, asyn
 } catch (e) { next(e); } });
 // Remove pre-existing biometric/session attendance handlers. The active attendance path is location-only.
 (router as any).stack = (router as any).stack.filter((layer: any) => !(layer.route && ((JSON.stringify(layer.route.path).includes('attendance') && layer.route.stack?.some((entry: any) => String(entry.handle).includes('livenessAttemptId'))) || (JSON.stringify(layer.route.path).includes('attendance') && layer.route.stack?.some((entry: any) => String(entry.handle).includes('Complete face registration before attendance'))) || (JSON.stringify(layer.route.path).includes('attendance') && layer.route.stack?.some((entry: any) => String(entry.handle).includes('captureToken'))) || (JSON.stringify(layer.route.path).includes('face/register') && layer.route.stack?.some((entry: any) => String(entry.handle).includes('providerReferenceId'))))));
-// Use a distinct URL for the active location-only flow so legacy biometric handlers cannot intercept it.
+// Keep the public location-only URL, but route it through the geofenced handler.
 router.post('/attendance/location-only/:type', requireAuth, requireEmployee, (req, res, next) => {
   const type = String(req.params.type).toUpperCase();
   if (type !== 'PUNCH_IN' && type !== 'PUNCH_OUT') return res.status(404).json({ error: 'Attendance action not found' });
-  req.url = `/attendance/unrestricted/${type}`;
+  req.url = type === 'PUNCH_IN' ? '/attendance/punch-in' : '/attendance/punch-out';
   (router as any).handle(req, res, next);
 });
 // Holiday and announcement management.

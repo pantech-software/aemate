@@ -215,10 +215,7 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
   const load = async () => {
     const [profile, current, records] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]);
     setEmployee(profile); setToday(current); setHistory(records);
-    const saved = current?.punchOut ?? current?.punchIn;
-    if (saved) setLocation({ ...saved, officeName: saved.locationName, locationVerified: saved.verificationMode === 'LOCATION_UNRESTRICTED' ? false : saved.locationVerified });
   };
-  useEffect(() => { void load().catch(e => setMessage(e.message)); }, []);
   const checkLocation = async (point?: Point) => {
     const currentPoint = point ?? await getLocation();
     const result = await api('/employee/location/check', { method: 'POST', body: JSON.stringify(currentPoint) }, session);
@@ -227,22 +224,42 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
   };
   useEffect(() => {
     let active = true;
-    void checkLocation().catch(error => { if (active) setMessage((error as Error).message); });
-    return () => { active = false; };
+    const refresh = async (includeLocation: boolean) => {
+      try {
+        await load();
+        if (includeLocation && active) await checkLocation();
+      } catch (error) {
+        if (active) setMessage((error as Error).message);
+      }
+    };
+    void refresh(true);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !busy) void refresh(true);
+    }, 30000);
+    const refreshOnReturn = () => {
+      if (document.visibilityState === 'visible') void refresh(true);
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
   }, []);
   const punch = async (type: 'PUNCH_IN' | 'PUNCH_OUT') => {
     setBusy(true); setMessage('');
     try {
       const point = await getLocation();
-      const result: any = { locationVerified: true };
+      const result = await checkLocation(point);
       if (!result.locationVerified) { setMessage(`Outside the allowed office area: ${Math.round(result.distanceFromOffice)}m away (allowed ${result.allowedRadiusMeters}m). GPS accuracy is ±${Math.round(result.accuracy)}m.`); return; }
-      await api(type === 'PUNCH_IN' ? '/attendance/location-only/PUNCH_IN' : '/attendance/location-only/PUNCH_OUT', { method: 'POST', body: JSON.stringify(point) }, session);
-      setMessage(`${type === 'PUNCH_IN' ? 'Punch in' : 'Punch out'} recorded. Location is unrestricted.`); await load();
+      await api(type === 'PUNCH_IN' ? '/attendance/punch-in' : '/attendance/punch-out', { method: 'POST', body: JSON.stringify(point) }, session);
+      setMessage(`${type === 'PUNCH_IN' ? 'Punch in' : 'Punch out'} recorded successfully.`); await load();
     } catch (e) { setMessage((e as Error).message); } finally { setBusy(false); }
   };
   const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
   const locationText = (entry: any) => entry ? `${Number(entry.latitude).toFixed(6)}, ${Number(entry.longitude).toFixed(6)} · ${Math.round(entry.distanceFromOffice ?? 0)}m · ±${Math.round(entry.accuracy ?? 0)}m` : '--';
-  const locationUnrestricted = location?.verificationMode === 'LOCATION_UNRESTRICTED';
   const months = Array.from(new Set(history.map(record => record.date.slice(0, 7))));
   const visibleHistory = selectedMonth === 'ALL' ? history : history.filter(record => record.date.startsWith(selectedMonth));
   const employeeLabel = employee?.name || session.employeeId || 'Employee';
