@@ -6,7 +6,15 @@ import { AdminAnnouncementPage, AdminHolidayPage, EmployeeAnnouncementPage, Empl
 import PayrollPage from './PayrollPages';
 import EodReportsPage from './EodReportsPage';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://localhost:5000/api';
+function resolveApiBase() {
+  const configured = import.meta.env.VITE_API_URL?.trim();
+  if (configured) return configured.replace(/\/$/, '');
+  if (typeof window === 'undefined') return 'http://localhost:5000/api';
+  const host = window.location.hostname;
+  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
+  return `${protocol}//${host}:5000/api`;
+}
+const API = resolveApiBase();
 
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
 
@@ -80,7 +88,7 @@ export async function api(path: string, init: RequestInit = {}, session?: Sessio
     else { localStorage.removeItem('ae-session'); window.dispatchEvent(new Event('ae-auth-expired')); throw new Error('Session expired. Please sign in again.'); }
   }
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) { console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId }); throw new Error(body.error || 'Request failed'); }
+  if (!response.ok) { console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId }); throw new Error(body.error || `Request failed (${response.status})`); }
   return body;
 }
 
