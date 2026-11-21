@@ -4,7 +4,10 @@ export const Role = z.enum(['ADMIN', 'EMPLOYEE']);
 export const UserStatus = z.enum(['ACTIVE', 'DISABLED']);
 export const AttendanceStatus = z.enum(['PRESENT', 'ABSENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY', 'ON_LEAVE', 'INCOMPLETE']);
 export const PunchType = z.enum(['PUNCH_IN', 'PUNCH_OUT']);
-export const employeeIdSchema = z.string().trim().regex(/^[A-Z]{2,10}[0-9]{1,10}$/, 'Employee ID must look like AE100');
+const normalizeEmployeeId = (value: unknown) => typeof value === 'string'
+  ? value.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toUpperCase()
+  : value;
+export const employeeIdSchema = z.preprocess(normalizeEmployeeId, z.string().regex(/^[A-Z]{2,10}[0-9]{1,10}$/, 'Employee ID must look like AE100'));
 export const coordinatesSchema = z.object({ latitude: z.number().finite().gte(-90).lte(90), longitude: z.number().finite().gte(-180).lte(180), accuracy: z.number().positive().finite() });
 export const loginSchema = z.object({ loginId: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) });
 export const employeeLoginSchema = z.object({ loginId: employeeIdSchema, password: z.string().min(1).max(200) });

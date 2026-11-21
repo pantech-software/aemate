@@ -50,13 +50,34 @@ async function ensureDefaultOffice() {
 
 const app = express();
 app.disable('x-powered-by');
+// The production API runs behind a single reverse proxy. Trust that hop so
+// express-rate-limit can safely resolve the real client IP from X-Forwarded-For.
+app.set('trust proxy', env.NODE_ENV === 'production' ? 1 : false);
 app.use(helmet());
 const allowedOrigins = env.WEB_ORIGIN.split(',').map(origin => origin.trim()).filter(Boolean);
 const isVercelAppOrigin = (origin: string) => /^https:\/\/aemate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
 const isLocalNetworkOrigin = (origin: string) => env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(?::\d+)?$/i.test(origin);
 app.use(cors({ origin: (requestOrigin, callback) => { if (!requestOrigin || allowedOrigins.includes(requestOrigin) || isVercelAppOrigin(requestOrigin) || isLocalNetworkOrigin(requestOrigin)) return callback(null, true); return callback(new Error('Origin not allowed by WEB_ORIGIN')); }, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
+// Keep authentication attempts protected, but do not let ordinary API reads
+// (dashboard polling, attendance refreshes, etc.) exhaust the same bucket.
+// The previous global 300-request limit made the sign-in screen return 429
+// after normal use of the app, especially when several phones shared a NAT IP.
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many sign-in attempts. Please try again later.' }
+});
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 2000,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false
+});
+app.use('/api/auth', authLimiter);
+app.use('/api', apiLimiter);
 app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'ae-global-api' }));
 app.use('/api', routes);
 app.use((error: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {

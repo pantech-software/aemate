@@ -15,6 +15,7 @@ function resolveApiBase() {
   return `${protocol}//${host}:5000/api`;
 }
 const API = resolveApiBase();
+const normalizeEmployeeId = (value: string) => value.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toUpperCase();
 
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
 
@@ -88,7 +89,16 @@ export async function api(path: string, init: RequestInit = {}, session?: Sessio
     else { localStorage.removeItem('ae-session'); window.dispatchEvent(new Event('ae-auth-expired')); throw new Error('Session expired. Please sign in again.'); }
   }
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) { console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId }); throw new Error(body.error || `Request failed (${response.status})`); }
+  if (!response.ok) {
+    console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId });
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('retry-after');
+      const seconds = retryAfter ? Number(retryAfter) : NaN;
+      const wait = Number.isFinite(seconds) ? ` Try again in ${Math.max(1, Math.ceil(seconds / 60))} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}.` : ' Please try again later.';
+      throw new Error((body.error || 'Too many requests.') + wait);
+    }
+    throw new Error(body.error || `Request failed (${response.status})`);
+  }
   return body;
 }
 
@@ -99,9 +109,9 @@ export function Shell({ title, session, onLogout, onNavigate, children }: { titl
 }
 
 function Login({ onLogin }: { onLogin: (session: Session) => void }) {
-  const [employee, setEmployee] = useState(true); const [loginId, setLoginId] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState('');
-  const submit = async (event: React.FormEvent) => { event.preventDefault(); try { const normalizedId = loginId.trim().toUpperCase(); const result = await api(employee ? '/auth/employee/login' : '/auth/admin/login', { method: 'POST', body: JSON.stringify(employee ? { loginId: normalizedId, password } : { loginId, password }) }); const session = { accessToken: result.accessToken, refreshToken: result.refreshToken, role: employee ? 'EMPLOYEE' : 'ADMIN', employeeId: employee ? normalizedId : undefined, mustChangePassword: result.mustChangePassword } as Session; localStorage.setItem('ae-session', JSON.stringify(session)); onLogin(session); } catch (e) { setError((e as Error).message); } };
-  return <div className="auth"><form className="card" onSubmit={submit}><p className="eyebrow">AE GLOBAL ATTENDANCE</p><h1>Sign in</h1><div className="switch"><button type="button" className={employee ? 'active' : ''} onClick={() => { setEmployee(true); setPassword(''); }}>Employee</button><button type="button" className={!employee ? 'active' : ''} onClick={() => setEmployee(false)}>Admin</button></div><label>{employee ? 'Employee ID' : 'Admin ID'}<input value={loginId} onChange={e => setLoginId(e.target.value)} placeholder={employee ? 'AE100' : 'vospl2098'} autoCapitalize="characters" required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{employee && <p className="muted">New employee accounts use the Employee ID as the initial password.</p>}{error && <p className="error">{error}</p>}<button className="primary" type="submit">Continue</button></form></div>;
+  const [employee, setEmployee] = useState(true); const [loginId, setLoginId] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
+  const submit = async (event: React.FormEvent) => { event.preventDefault(); if (busy) return; setBusy(true); setError(''); try { const normalizedId = normalizeEmployeeId(loginId); const result = await api(employee ? '/auth/employee/login' : '/auth/admin/login', { method: 'POST', body: JSON.stringify({ loginId: normalizedId, password }) }); const session = { accessToken: result.accessToken, refreshToken: result.refreshToken, role: employee ? 'EMPLOYEE' : 'ADMIN', employeeId: employee ? normalizedId : undefined, mustChangePassword: result.mustChangePassword } as Session; localStorage.setItem('ae-session', JSON.stringify(session)); onLogin(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
+  return <div className="auth"><form className="card" onSubmit={submit}><p className="eyebrow">AE GLOBAL ATTENDANCE</p><h1>Sign in</h1><div className="switch"><button type="button" className={employee ? 'active' : ''} onClick={() => { setEmployee(true); setPassword(''); setError(''); }}>Employee</button><button type="button" className={!employee ? 'active' : ''} onClick={() => { setEmployee(false); setError(''); }}>Admin</button></div><label>{employee ? 'Employee ID' : 'Admin ID'}<input value={loginId} onChange={e => setLoginId(e.target.value)} placeholder={employee ? 'AE100' : 'vospl2098'} autoCapitalize="characters" required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{employee && <p className="muted">New employee accounts use the Employee ID as the initial password.</p>}{error && <p className="error">{error}</p>}<button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Continue'}</button></form></div>;
 }
 
 function getLocation(): Promise<Point> {
