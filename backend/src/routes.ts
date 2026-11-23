@@ -89,8 +89,7 @@ router.patch('/super-admin/attendance/:employeeId/:date', requireAuth, requireSu
   const employee = await Employee.findOne({ employeeId }).select('employeeId name status').lean();
   if (!employee) return res.status(404).json({ error: 'Employee not found' });
   const affectedPeriods = Array.from(new Set([originalDate.slice(0, 7), targetDate.slice(0, 7)]));
-  const lockedPayroll = await PayrollRecord.findOne({ employeeId, period: { $in: affectedPeriods }, status: { $in: ['APPROVED', 'PUBLISHED'] } }).select('period status').lean();
-  if (lockedPayroll) return res.status(409).json({ error: `Attendance is locked because ${lockedPayroll.period} payroll is ${lockedPayroll.status.toLowerCase()}` });
+  const affectedPayroll = await PayrollRecord.find({ employeeId, period: { $in: affectedPeriods }, status: { $in: ['GENERATED', 'APPROVED', 'PUBLISHED'] } }).select('period status reviewRequired').lean();
   const current = await Attendance.findOne({ employeeId, date: originalDate });
   if (targetDate !== originalDate && await Attendance.exists({ employeeId, date: targetDate })) return res.status(409).json({ error: 'An attendance record already exists on the target date' });
   const before = attendanceAuditSnapshot(current?.toObject());
@@ -105,10 +104,17 @@ router.patch('/super-admin/attendance/:employeeId/:date', requireAuth, requireSu
   record.set('lastAdjustedBy', req.auth!.loginId);
   record.set('lastAdjustedAt', correction.lastAdjustedAt);
   await record.save();
-  await PayrollRecord.updateMany({ employeeId, period: { $in: affectedPeriods }, status: 'GENERATED' }, { $set: { reviewRequired: true, reviewReason: 'Attendance was corrected by a super admin after payroll generation' } });
+  const reopenedPayrollPeriods = affectedPayroll.filter(payroll => ['APPROVED', 'PUBLISHED'].includes(payroll.status)).map(payroll => payroll.period);
+  if (affectedPayroll.length) await PayrollRecord.updateMany(
+    { _id: { $in: affectedPayroll.map(payroll => payroll._id) } },
+    {
+      $set: { status: 'GENERATED', reviewRequired: true, reviewReason: 'Attendance was corrected by a super admin after payroll generation' },
+      $unset: { approvedAt: '', publishedAt: '', approvedBy: '', publishedBy: '' }
+    }
+  );
   const after = attendanceAuditSnapshot(record.toObject());
-  await audit(req, 'ATTENDANCE_MANUALLY_CORRECTED', `${employeeId}:${originalDate}`, { before, after, affectedPayrollPeriods: affectedPeriods });
-  res.json({ attendance: record.toObject(), payrollReviewRequired: affectedPeriods });
+  await audit(req, 'ATTENDANCE_MANUALLY_CORRECTED', `${employeeId}:${originalDate}`, { before, after, affectedPayroll: affectedPayroll.map(payroll => ({ period: payroll.period, previousStatus: payroll.status, nextStatus: 'GENERATED' })) });
+  res.json({ attendance: record.toObject(), payrollReviewRequired: affectedPayroll.map(payroll => payroll.period), reopenedPayrollPeriods });
 } catch (e) { next(e); } });
 router.post('/admin/employees', requireAuth, requireAdmin, async (req, res, next) => { try { const input = parse(employeeCreateSchema, req.body); const employee = await Employee.create(input); await User.create({ loginId: input.employeeId, employeeId: input.employeeId, passwordHash: await hashPassword(input.employeeId), role: 'EMPLOYEE', mustChangePassword: true }); await audit(req, 'EMPLOYEE_CREATED', input.employeeId); res.status(201).json({ employee, initialPassword: input.employeeId }); } catch (e) { next(e); } });
 router.post('/admin/employees/:employeeId/reset-password', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId; const employee = await Employee.findOne({ employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Active employee not found' }); const user = await User.findOneAndUpdate({ loginId: employeeId, role: 'EMPLOYEE' }, { passwordHash: await hashPassword(employeeId), mustChangePassword: true }, { new: true }); if (!user) return res.status(404).json({ error: 'Employee login account not found' }); await audit(req, 'EMPLOYEE_PASSWORD_RESET', employeeId); res.json({ ok: true, initialPassword: employeeId }); } catch (e) { next(e); } });

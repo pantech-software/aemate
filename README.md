@@ -19,7 +19,7 @@ Production-oriented attendance platform foundation for AE Global.
 ## Production administrator roles
 
 - `ADMIN` retains the existing management features.
-- `SUPER_ADMIN` inherits admin access and can make audited attendance date/time corrections. Corrections preserve before/after values in the audit log, recalculate working minutes, and are blocked for approved or published payroll periods.
+- `SUPER_ADMIN` inherits admin access and can make audited attendance date/time corrections. Corrections preserve before/after values in the audit log and recalculate working minutes. Any generated, approved, or published payroll in an affected period is reopened as `GENERATED` and marked for review so stale salary slips are not exposed.
 - The `SUPER_ADMIN` account is stored in MongoDB. Its password is stored only as an Argon2 hash and is not read from environment variables or source control.
 
 For local biometric development, install Docker Desktop and run `docker compose up --build mongodb biometric api`. Set `FACE_PROVIDER=OPEN_SOURCE_AI`, `FACE_API_URL=http://biometric:8000`, a random `FACE_API_KEY`, and a random `BIOMETRIC_ENCRYPTION_KEY` in the API environment. The biometric image downloads and installs the pinned open-source model artifacts during its build; it is never exposed through a host port.
