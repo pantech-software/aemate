@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-type Session = { accessToken: string; refreshToken: string; role: 'ADMIN' | 'EMPLOYEE'; employeeId?: string };
+type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string };
 type Page = string;
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell: any };
 

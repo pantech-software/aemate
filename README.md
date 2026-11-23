@@ -16,6 +16,12 @@ Production-oriented attendance platform foundation for AE Global.
 4. Run `npm.cmd run build`.
 5. Run `npm.cmd --workspace backend run dev`.
 
+## Production administrator roles
+
+- `ADMIN` retains the existing management features.
+- `SUPER_ADMIN` inherits admin access and can make audited attendance date/time corrections. Corrections preserve before/after values in the audit log, recalculate working minutes, and are blocked for approved or published payroll periods.
+- Configure `SUPER_ADMIN_LOGIN_ID` and `SUPER_ADMIN_PASSWORD` in the production API environment. The password is hashed with Argon2 and is never stored in source control.
+
 For local biometric development, install Docker Desktop and run `docker compose up --build mongodb biometric api`. Set `FACE_PROVIDER=OPEN_SOURCE_AI`, `FACE_API_URL=http://biometric:8000`, a random `FACE_API_KEY`, and a random `BIOMETRIC_ENCRYPTION_KEY` in the API environment. The biometric image downloads and installs the pinned open-source model artifacts during its build; it is never exposed through a host port.
 
 The employee flow is `/employee/face/register/direct` for registration, followed by `/attendance/punch-in` and `/attendance/punch-out`. Each request contains a camera image captured by the browser; the server ignores any client verification flags and performs face count, quality, liveness, embedding, similarity, geofence, and attendance authorization checks itself.

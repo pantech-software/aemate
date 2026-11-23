@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-type Session = { accessToken: string; refreshToken: string; role: 'ADMIN' | 'EMPLOYEE'; employeeId?: string };
+type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string };
 const API = import.meta.env.VITE_API_URL?.trim().replace(/\/$/, '') || (typeof window !== 'undefined' ? `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${window.location.hostname}:5000/api` : 'http://localhost:5000/api');
 type LeaveForm = { leaveType: string; startDate: string; endDate: string; reason: string };
 

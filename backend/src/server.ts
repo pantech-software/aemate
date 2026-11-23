@@ -20,6 +20,27 @@ async function ensureSingleAdmin() {
   if (extraAdmins > 1) throw new Error('Admin invariant violated: more than one admin account exists');
 }
 
+async function ensureSingleSuperAdmin() {
+  const superAdmin = await User.findOne({ role: 'SUPER_ADMIN' });
+  if (!superAdmin) {
+    await User.create({
+      loginId: env.SUPER_ADMIN_LOGIN_ID,
+      passwordHash: await hashPassword(env.SUPER_ADMIN_PASSWORD ?? crypto.randomUUID()),
+      role: 'SUPER_ADMIN',
+      status: 'ACTIVE',
+      mustChangePassword: false,
+      credentialBootstrapVersion: 1
+    });
+  } else if (superAdmin.loginId !== env.SUPER_ADMIN_LOGIN_ID) {
+    throw new Error('Super-admin invariant violated: configured login does not match the existing account');
+  } else if ((superAdmin.credentialBootstrapVersion ?? 0) < 1) {
+    if (!env.SUPER_ADMIN_PASSWORD) throw new Error('SUPER_ADMIN_PASSWORD is required to migrate the super-admin credential');
+    await User.updateOne({ _id: superAdmin._id }, { $set: { passwordHash: await hashPassword(env.SUPER_ADMIN_PASSWORD), credentialBootstrapVersion: 1 } });
+  }
+  const count = await User.countDocuments({ role: 'SUPER_ADMIN' });
+  if (count > 1) throw new Error('Super-admin invariant violated: more than one super-admin account exists');
+}
+
 async function ensureEmployeePasswords() {
   const legacyUsers = await User.find({ role: 'EMPLOYEE', passwordVersion: { $exists: false } });
   for (const user of legacyUsers) {
@@ -89,7 +110,7 @@ app.use((error: any, req: express.Request, res: express.Response, _next: express
 });
 
 if (process.env.NODE_ENV !== 'test') {
-  connectDatabase().then(ensureSingleAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
+  connectDatabase().then(ensureSingleAdmin).then(ensureSingleSuperAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
     const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}`));
     server.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EADDRINUSE') {

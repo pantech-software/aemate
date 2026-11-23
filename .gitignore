@@ -6,4 +6,5 @@ dist/
 !web/.env.production
 coverage/
 .expo/
+.venv/
 *.log
