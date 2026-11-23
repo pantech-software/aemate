@@ -50,9 +50,10 @@ async function ensureDefaultOffice() {
 
 const app = express();
 app.disable('x-powered-by');
-// The production API runs behind a single reverse proxy. Trust that hop so
-// express-rate-limit can safely resolve the real client IP from X-Forwarded-For.
-app.set('trust proxy', env.NODE_ENV === 'production' ? 1 : false);
+// The API runs behind a reverse proxy in deployment. Trust only the explicitly
+// configured number of hops so express-rate-limit can resolve the client IP
+// without trusting arbitrary forwarded headers from a direct client.
+app.set('trust proxy', env.TRUST_PROXY_HOPS);
 app.use(helmet());
 const allowedOrigins = env.WEB_ORIGIN.split(',').map(origin => origin.trim()).filter(Boolean);
 const isVercelAppOrigin = (origin: string) => /^https:\/\/aemate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);

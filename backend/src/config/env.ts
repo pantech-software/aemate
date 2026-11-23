@@ -17,6 +17,9 @@ function normalizeMongoUri(value: unknown) {
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  // Number of reverse-proxy hops in front of the API. Set to 0 when the API
+  // is exposed directly without a proxy.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1),
   PORT: z.coerce.number().int().positive().default(5000),
   MONGODB_URI: z.preprocess(normalizeMongoUri, z.string().min(1).refine((value) => value.startsWith('mongodb://') || value.startsWith('mongodb+srv://'), { message: 'MONGODB_URI must start with mongodb:// or mongodb+srv://' })),
   JWT_ACCESS_SECRET: z.string().min(32),
