@@ -95,7 +95,8 @@ export async function api(path: string, init: RequestInit = {}, session?: Sessio
       const retryAfter = response.headers.get('retry-after');
       const seconds = retryAfter ? Number(retryAfter) : NaN;
       const wait = Number.isFinite(seconds) ? ` Try again in ${Math.max(1, Math.ceil(seconds / 60))} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}.` : ' Please try again later.';
-      throw new Error((body.error || 'Too many requests.') + wait);
+      const message = body.error || 'Too many requests.';
+      throw new Error(message.endsWith('Please try again later.') ? message : message + wait);
     }
     throw new Error(body.error || `Request failed (${response.status})`);
   }
