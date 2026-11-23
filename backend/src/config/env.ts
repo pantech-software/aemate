@@ -24,9 +24,6 @@ const schema = z.object({
   ADMIN_LOGIN_ID: z.string().default('vospl2098'),
   // Used to bootstrap the single admin account on first startup.
   ADMIN_PASSWORD: z.string().optional(),
-  SUPER_ADMIN_LOGIN_ID: z.string().email().default('pantechsoftware2@gmail.com'),
-  // Required in production so the super-admin bootstrap never relies on a checked-in secret.
-  SUPER_ADMIN_PASSWORD: z.string().min(10).optional(),
   OFFICE_DEFAULT_LATITUDE: z.coerce.number().finite().gte(-90).lte(90).optional(),
   OFFICE_DEFAULT_LONGITUDE: z.coerce.number().finite().gte(-180).lte(180).optional(),
   OFFICE_DEFAULT_RADIUS_METERS: z.coerce.number().positive().default(100),
@@ -47,8 +44,6 @@ const schema = z.object({
 
 export const env = schema.superRefine((value, ctx) => {
   if (value.JWT_ACCESS_SECRET === value.JWT_REFRESH_SECRET) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['JWT_REFRESH_SECRET'], message: 'JWT secrets must be different' });
-  if (value.SUPER_ADMIN_LOGIN_ID === value.ADMIN_LOGIN_ID) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['SUPER_ADMIN_LOGIN_ID'], message: 'Super-admin and admin login IDs must be different' });
-  if (value.NODE_ENV === 'production' && !value.SUPER_ADMIN_PASSWORD) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['SUPER_ADMIN_PASSWORD'], message: 'SUPER_ADMIN_PASSWORD is required in production' });
   if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.FACE_MODEL_PATH) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['FACE_MODEL_PATH'], message: 'FACE_MODEL_PATH is required for open-source face verification' });
   if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.LIVENESS_MODEL_PATH) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['LIVENESS_MODEL_PATH'], message: 'LIVENESS_MODEL_PATH is required for open-source liveness verification' });
   if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.FACE_API_URL) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['FACE_API_URL'], message: 'FACE_API_URL is required for open-source face verification' });
