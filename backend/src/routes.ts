@@ -117,7 +117,21 @@ router.patch('/super-admin/attendance/:employeeId/:date', requireAuth, requireSu
   res.json({ attendance: record.toObject(), payrollReviewRequired: affectedPayroll.map(payroll => payroll.period), reopenedPayrollPeriods });
 } catch (e) { next(e); } });
 router.post('/admin/employees', requireAuth, requireAdmin, async (req, res, next) => { try { const input = parse(employeeCreateSchema, req.body); const employee = await Employee.create(input); await User.create({ loginId: input.employeeId, employeeId: input.employeeId, passwordHash: await hashPassword(input.employeeId), role: 'EMPLOYEE', mustChangePassword: true }); await audit(req, 'EMPLOYEE_CREATED', input.employeeId); res.status(201).json({ employee, initialPassword: input.employeeId }); } catch (e) { next(e); } });
-router.post('/admin/employees/:employeeId/reset-password', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId; const employee = await Employee.findOne({ employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Active employee not found' }); const user = await User.findOneAndUpdate({ loginId: employeeId, role: 'EMPLOYEE' }, { passwordHash: await hashPassword(employeeId), mustChangePassword: true }, { new: true }); if (!user) return res.status(404).json({ error: 'Employee login account not found' }); await audit(req, 'EMPLOYEE_PASSWORD_RESET', employeeId); res.json({ ok: true, initialPassword: employeeId }); } catch (e) { next(e); } });
+router.post('/admin/employees/:employeeId/reset-password', requireAuth, requireAdmin, async (req, res, next) => { try {
+  const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId;
+  const input = parse(z.object({ newPassword: z.string().min(6).max(200).optional() }), req.body ?? {});
+  const employee = await Employee.findOne({ employeeId, status: 'ACTIVE' }).lean();
+  if (!employee) return res.status(404).json({ error: 'Active employee not found' });
+  const temporaryPassword = input.newPassword ?? employeeId;
+  const user = await User.findOneAndUpdate(
+    { loginId: employeeId, role: 'EMPLOYEE' },
+    { passwordHash: await hashPassword(temporaryPassword), mustChangePassword: true },
+    { new: true }
+  );
+  if (!user) return res.status(404).json({ error: 'Employee login account not found' });
+  await audit(req, 'EMPLOYEE_PASSWORD_RESET', employeeId, { customTemporaryPassword: Boolean(input.newPassword) });
+  res.json({ ok: true, mustChangePassword: true, ...(!input.newPassword ? { initialPassword: employeeId } : {}) });
+} catch (e) { next(e); } });
 router.patch('/admin/employees/:employeeId', requireAuth, requireAdmin, async (req, res, next) => { try {
   const employeeId = Array.isArray(req.params.employeeId) ? req.params.employeeId[0] : req.params.employeeId;
   const input = parse(employeeCreateSchema.partial(), req.body);
