@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
+import { authorizedFetch } from './session';
 
 type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string };
-const API = import.meta.env.VITE_API_URL?.trim().replace(/\/$/, '') || (typeof window !== 'undefined' ? `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${window.location.hostname}:5000/api` : 'http://localhost:5000/api');
 type LeaveForm = { leaveType: string; startDate: string; endDate: string; reason: string };
 
 export default function EmployeeLeavePage({ session, onLogout }: { session: Session; onLogout: () => void }) {
@@ -13,7 +13,7 @@ export default function EmployeeLeavePage({ session, onLogout }: { session: Sess
   const [form, setForm] = useState<LeaveForm>({ leaveType: 'CASUAL', startDate: new Date().toISOString().slice(0, 10), endDate: new Date().toISOString().slice(0, 10), reason: '' });
 
   const loadLeaves = async () => {
-    const response = await fetch(`${API}/employee/leaves`, { headers: { authorization: `Bearer ${session.accessToken}` } });
+    const response = await authorizedFetch('/employee/leaves');
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || 'Unable to load leave records');
     setLeaves(body);
@@ -28,7 +28,7 @@ export default function EmployeeLeavePage({ session, onLogout }: { session: Sess
   const submitRequest = async (event: React.FormEvent) => {
     event.preventDefault(); setError(''); setMessage(''); setSubmitting(true);
     try {
-      const response = await fetch(`${API}/employee/leaves`, { method: 'POST', headers: { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify(form) });
+      const response = await authorizedFetch('/employee/leaves', { method: 'POST', body: JSON.stringify(form) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || 'Unable to submit leave request');
       setMessage('Leave request submitted. It is waiting for admin approval.');

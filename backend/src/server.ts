@@ -1,13 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 import { connectDatabase } from './db.js';
 import { env } from './config/env.js';
 import { Office, User } from './models.js';
 import { hashPassword } from './security.js';
 import crypto from 'node:crypto';
 import routes from './routes.js';
+import { mountRateLimiters } from './rateLimits.js';
 
 async function ensureSingleAdmin() {
   const admin = await User.findOne({ role: 'ADMIN' });
@@ -60,25 +60,9 @@ const isVercelAppOrigin = (origin: string) => /^https:\/\/aemate(?:-[a-z0-9-]+)?
 const isLocalNetworkOrigin = (origin: string) => env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(?::\d+)?$/i.test(origin);
 app.use(cors({ origin: (requestOrigin, callback) => { if (!requestOrigin || allowedOrigins.includes(requestOrigin) || isVercelAppOrigin(requestOrigin) || isLocalNetworkOrigin(requestOrigin)) return callback(null, true); return callback(new Error('Origin not allowed by WEB_ORIGIN')); }, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
-// Keep authentication attempts protected, but do not let ordinary API reads
-// (dashboard polling, attendance refreshes, etc.) exhaust the same bucket.
-// The previous global 300-request limit made the sign-in screen return 429
-// after normal use of the app, especially when several phones shared a NAT IP.
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 20,
-  standardHeaders: 'draft-7',
-  legacyHeaders: false,
-  message: { error: 'Too many sign-in attempts. Please try again later.' }
-});
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 2000,
-  standardHeaders: 'draft-7',
-  legacyHeaders: false
-});
-app.use('/api/auth', authLimiter);
-app.use('/api', apiLimiter);
+// Separate buckets for sign-in (failed attempts only), token refresh, password
+// change and general API traffic. See rateLimits.ts for limits and keying.
+mountRateLimiters(app);
 app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'ae-global-api' }));
 app.use('/api', routes);
 app.use((error: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {

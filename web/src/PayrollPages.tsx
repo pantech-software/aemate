@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { Session } from './main';
+import { authorizedFetch } from './session';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: typeof import('./main').api; Shell: typeof import('./main').Shell };
 const fields = ['basicSalary', 'hra', 'otherAllowances', 'bonus', 'overtime', 'otherEarnings', 'pf', 'professionalTax', 'lopDays'];
@@ -7,8 +8,8 @@ const fieldLabels: Record<string, string> = { basicSalary: 'Basic salary', hra: 
 const localDateParts = () => { const now = new Date(); const month = String(now.getMonth() + 1).padStart(2, '0'); const day = String(now.getDate()).padStart(2, '0'); return { date: `${now.getFullYear()}-${month}-${day}`, month: `${now.getFullYear()}-${month}` }; };
 
 async function downloadSlip(session: Session, id: string, employee: boolean, name: string) {
-  const base = import.meta.env.VITE_API_URL ?? 'http://localhost:5000/api';
-  const response = await fetch(`${base}/${employee ? 'employee' : 'admin'}/payroll/${id}/slip.pdf`, { headers: { authorization: `Bearer ${session.accessToken}` } });
+  void session; // kept for call-site compatibility; the latest stored token is used
+  const response = await authorizedFetch(`/${employee ? 'employee' : 'admin'}/payroll/${id}/slip.pdf`);
   if (!response.ok) { const detail = await response.text().catch(() => ''); throw new Error(`${response.status} ${detail || 'Unable to download salary slip'}`); }
   const url = URL.createObjectURL(await response.blob()); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${name}.pdf`; anchor.click(); URL.revokeObjectURL(url);
 }

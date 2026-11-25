@@ -1,0 +1,242 @@
+// Single source of truth for the signed-in session and every authenticated
+// request. Components may still pass their `session` prop to api(), but the
+// token actually sent is always the latest one in storage, so long-lived
+// closures (polling, intervals) can never send a stale token.
+
+export type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string; mustChangePassword?: boolean };
+
+export const SESSION_STORAGE_KEY = 'ae-session';
+export const SESSION_EXPIRED_EVENT = 'ae-auth-expired';
+export const SESSION_REFRESHED_EVENT = 'ae-session-refreshed';
+const REFRESH_LOCK = 'ae-session-refresh';
+const REFRESH_TIMEOUT_MS = 20_000;
+// After a temporary refresh failure, wait before calling /auth/refresh again.
+const NETWORK_RETRY_DELAY_MS = 10_000;
+const RATE_LIMIT_RETRY_DELAY_MS = 30_000;
+const MAX_RETRY_DELAY_MS = 15 * 60_000;
+
+function resolveApiBase() {
+  const configured = import.meta.env.VITE_API_URL?.trim();
+  if (configured) return configured.replace(/\/$/, '');
+  if (typeof window === 'undefined' || !window.location) return 'http://localhost:5000/api';
+  const host = window.location.hostname;
+  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
+  return `${protocol}//${host}:5000/api`;
+}
+export const API = resolveApiBase();
+
+/** The session is gone or rejected by the server; the user must sign in again. */
+export class SessionExpiredError extends Error {
+  constructor() { super('Session expired. Please sign in again.'); this.name = 'SessionExpiredError'; }
+}
+/** The session is still valid but could not be refreshed right now (429, 5xx, offline). */
+export class SessionRefreshUnavailableError extends Error {
+  constructor() { super('Could not refresh your session right now. Please check your connection and try again shortly.'); this.name = 'SessionRefreshUnavailableError'; }
+}
+
+// ---- storage -------------------------------------------------------------
+
+let memorySession: Session | null = null; // fallback when localStorage is unavailable
+
+export function parseSession(raw: string | null | undefined): Session | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    // Same acceptance rule as the previous readStoredSession, so existing
+    // signed-in users are not logged out by this release.
+    return value && typeof value === 'object' && typeof value.accessToken === 'string' && value.accessToken && ['SUPER_ADMIN', 'ADMIN', 'EMPLOYEE'].includes(value.role) ? value as Session : null;
+  } catch { return null; }
+}
+
+export function getSession(): Session | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    const session = parseSession(raw);
+    if (raw && !session) localStorage.removeItem(SESSION_STORAGE_KEY);
+    return session;
+  } catch { return memorySession; }
+}
+
+function emit(name: string, detail?: Session) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(detail ? new CustomEvent(name, { detail }) : new Event(name));
+}
+
+/** Persist a session (after sign-in or refresh) and notify the app. */
+export function storeSession(session: Session) {
+  memorySession = session;
+  try { localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session)); } catch { /* memory fallback */ }
+  emit(SESSION_REFRESHED_EVENT, session);
+}
+
+/** Merge a change into the *current* session (never into a possibly stale copy). */
+export function updateSession(change: Partial<Pick<Session, 'mustChangePassword'>>) {
+  const current = getSession();
+  if (current) storeSession({ ...current, ...change });
+}
+
+/** Sign out: remove the session and notify the app (and, via storage, other tabs). */
+export function clearSession() {
+  memorySession = null;
+  try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
+  emit(SESSION_EXPIRED_EVENT);
+}
+
+/** Identity of the signed-in account, used to remount views when another tab switches user. */
+export function sessionIdentity(session: Session | null) {
+  if (!session) return 'signed-out';
+  try {
+    const payload = JSON.parse(atob(session.accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    if (typeof payload?.sub === 'string') return `${session.role}:${payload.sub}`;
+  } catch { /* fall through */ }
+  return `${session.role}:${session.employeeId ?? ''}`;
+}
+
+/**
+ * Subscribe to session changes in this tab (sign-in, refresh, sign-out) and in
+ * other tabs (via the `storage` event). Returns an unsubscribe function.
+ */
+export function subscribeToSession(listener: (session: Session | null) => void) {
+  const onRefreshed = (event: Event) => listener((event as CustomEvent<Session>).detail ?? getSession());
+  const onExpired = () => listener(null);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== SESSION_STORAGE_KEY) return;
+    listener(parseSession(event.newValue));
+  };
+  window.addEventListener(SESSION_REFRESHED_EVENT, onRefreshed);
+  window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(SESSION_REFRESHED_EVENT, onRefreshed);
+    window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+// ---- refresh -------------------------------------------------------------
+
+let refreshInFlight: Promise<string> | null = null;
+let refreshBlockedUntil = 0;
+
+function retryDelayMs(response: Response | null) {
+  if (!response || response.status !== 429) return NETWORK_RETRY_DELAY_MS;
+  const header = response.headers.get('retry-after');
+  const seconds = header ? Number(header) : NaN;
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_DELAY_MS) : RATE_LIMIT_RETRY_DELAY_MS;
+}
+
+// Serialize refreshes across tabs when the Web Locks API is available. Without
+// it, each tab still refreshes at most once at a time and re-checks storage.
+function withRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks: LockManager | undefined = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  return typeof locks?.request === 'function' ? locks.request(REFRESH_LOCK, () => task()) as Promise<T> : task();
+}
+
+async function refreshUnderLock(failedToken: string): Promise<string> {
+  const stored = getSession();
+  if (!stored) { clearSession(); throw new SessionExpiredError(); }
+  // Another request or tab already refreshed while we waited for the lock.
+  if (stored.accessToken !== failedToken) return stored.accessToken;
+  if (Date.now() < refreshBlockedUntil) throw new SessionRefreshUnavailableError();
+
+  let response: Response | null = null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+  const timeout = controller ? setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS) : undefined;
+  try {
+    response = await fetch(API + '/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: stored.refreshToken }), signal: controller?.signal });
+  } catch {
+    response = null;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+
+  if (response?.ok) {
+    const result = await response.json().catch(() => null);
+    if (result && typeof result.accessToken === 'string' && typeof result.refreshToken === 'string') {
+      // Re-read: never resurrect a session that was signed out meanwhile, and
+      // never overwrite a newer session another tab stored meanwhile.
+      const latest = getSession();
+      if (!latest) throw new SessionExpiredError();
+      if (latest.accessToken !== failedToken) return latest.accessToken;
+      const next: Session = { ...latest, accessToken: result.accessToken, refreshToken: result.refreshToken };
+      storeSession(next);
+      refreshBlockedUntil = 0;
+      return next.accessToken;
+    }
+  }
+  // Only an explicit rejection of the refresh token ends the session.
+  if (response && (response.status === 401 || response.status === 403)) {
+    const latest = getSession();
+    // Another tab signed in again while this refresh was running: keep that session.
+    if (latest && latest.accessToken !== failedToken) return latest.accessToken;
+    console.warn('[WEB_AUTH] refresh token rejected; signing out', { status: response.status });
+    clearSession();
+    throw new SessionExpiredError();
+  }
+  // 429, 5xx, timeouts, offline, malformed responses: keep the session.
+  refreshBlockedUntil = Date.now() + retryDelayMs(response);
+  console.warn('[WEB_AUTH] refresh temporarily unavailable; keeping session', { status: response?.status ?? 'network-error' });
+  throw new SessionRefreshUnavailableError();
+}
+
+/** Returns a usable access token after `failedToken` got a 401. */
+async function tokenAfterUnauthorized(failedToken: string): Promise<string> {
+  const stored = getSession();
+  if (!stored) { clearSession(); throw new SessionExpiredError(); }
+  if (stored.accessToken !== failedToken) return stored.accessToken;
+  if (Date.now() < refreshBlockedUntil) throw new SessionRefreshUnavailableError();
+  if (!refreshInFlight) refreshInFlight = withRefreshLock(() => refreshUnderLock(failedToken)).finally(() => { refreshInFlight = null; });
+  return refreshInFlight;
+}
+
+// ---- requests ------------------------------------------------------------
+
+function send(path: string, init: RequestInit, accessToken?: string) {
+  return fetch(API + path, { ...init, headers: { 'content-type': 'application/json', ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}), ...(init.headers || {}) } });
+}
+
+/**
+ * Authenticated fetch with the latest token and a single refresh-and-retry on
+ * 401. Returns the raw Response (for CSV/PDF downloads). Throws
+ * SessionExpiredError when signed out and SessionRefreshUnavailableError when
+ * the session could not be refreshed for a temporary reason.
+ */
+export async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const session = getSession();
+  if (!session) { clearSession(); throw new SessionExpiredError(); }
+  let response: Response;
+  try { response = await send(path, init, session.accessToken); } catch (error) { logNetworkError(path, init, error); throw backendUnavailable(); }
+  if (response.status !== 401) return response;
+  const token = await tokenAfterUnauthorized(session.accessToken);
+  try { return await send(path, init, token); } catch (error) { logNetworkError(path, init, error); throw backendUnavailable(); }
+}
+
+const backendUnavailable = () => new Error('Backend unavailable. Check that the API is running on port 5000.');
+function logNetworkError(path: string, init: RequestInit, error: unknown) {
+  console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', message: error instanceof Error ? error.message : String(error) });
+}
+
+/**
+ * JSON API helper. Pass a session (any copy; only its presence matters) for
+ * authenticated calls; omit it for sign-in requests.
+ */
+export async function api(path: string, init: RequestInit = {}, session?: Session): Promise<any> {
+  let response: Response;
+  if (session) response = await authorizedFetch(path, init);
+  else {
+    try { response = await send(path, init); } catch (error) { logNetworkError(path, init, error); throw backendUnavailable(); }
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId });
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('retry-after');
+      const seconds = retryAfter ? Number(retryAfter) : NaN;
+      const wait = Number.isFinite(seconds) ? ` Try again in ${Math.max(1, Math.ceil(seconds / 60))} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}.` : ' Please try again later.';
+      const message = body.error || 'Too many requests.';
+      throw new Error(message.endsWith('Please try again later.') ? message : message + wait);
+    }
+    throw new Error(body.error || `Request failed (${response.status})`);
+  }
+  return body;
+}

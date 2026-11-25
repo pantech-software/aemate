@@ -1,20 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import EmployeeLeavePage from './EmployeeLeavePage';
 import { AdminAnnouncementPage, AdminHolidayPage, EmployeeAnnouncementPage, EmployeeHolidayPage } from './HolidayAnnouncementPages';
 import PayrollPage from './PayrollPages';
 import EodReportsPage from './EodReportsPage';
+import { api, authorizedFetch, clearSession, getSession, sessionIdentity, storeSession, subscribeToSession, updateSession, type Session } from './session';
+import { createPollGate } from './polling';
 
-function resolveApiBase() {
-  const configured = import.meta.env.VITE_API_URL?.trim();
-  if (configured) return configured.replace(/\/$/, '');
-  if (typeof window === 'undefined') return 'http://localhost:5000/api';
-  const host = window.location.hostname;
-  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-  return `${protocol}//${host}:5000/api`;
-}
-const API = resolveApiBase();
+export { api };
+export type { Session };
 const normalizeEmployeeId = (value: string) => value.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toUpperCase();
 
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
@@ -62,46 +57,8 @@ function InstallPrompt() {
   };
   return <div className="install-prompt" role="dialog" aria-label="Install AE Global Attendance"><div><strong>Install AE Global Attendance</strong><span>{showInstructions ? 'Chrome menu ⋮ → Add to Home screen' : 'Use it like an Android app.'}</span></div><button className="primary" onClick={() => void install()}>{showInstructions ? 'How to install' : 'Install'}</button><button className="install-close" aria-label="Dismiss" onClick={() => setVisible(false)}>×</button></div>;
 }
-export type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string; mustChangePassword?: boolean };
 type Point = { latitude: number; longitude: number; accuracy: number };
 type AdminPage = 'dashboard' | 'employees' | 'attendance' | 'reports' | 'audit' | 'eod-reports' | 'office' | 'leaves' | 'holidays' | 'announcements' | 'payroll' | 'employee-history' | 'employee-leaves' | 'employee-holidays' | 'employee-announcements' | 'salary-slips' | 'change-password';
-
-let refreshPromise: Promise<Session | null> | null = null;
-async function refreshSession(session: Session): Promise<Session | null> {
-  try {
-    const response = await fetch(API + '/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: session.refreshToken }) });
-    if (!response.ok) return null;
-    const result = await response.json();
-    const next = { ...session, accessToken: result.accessToken, refreshToken: result.refreshToken };
-    localStorage.setItem('ae-session', JSON.stringify(next));
-    window.dispatchEvent(new CustomEvent('ae-session-refreshed', { detail: next }));
-    return next;
-  } catch { return null; }
-}
-export async function api(path: string, init: RequestInit = {}, session?: Session): Promise<any> {
-  const send = (accessToken?: string) => fetch(API + path, { ...init, headers: { 'content-type': 'application/json', ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}), ...(init.headers || {}) } });
-  let response: Response;
-  try { response = await send(session?.accessToken); } catch (error) { console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', message: error instanceof Error ? error.message : String(error) }); throw new Error('Backend unavailable. Check that the API is running on port 5000.'); }
-  if (response.status === 401 && session && path !== '/auth/refresh') {
-    if (!refreshPromise) refreshPromise = refreshSession(session).finally(() => { refreshPromise = null; });
-    const next = await refreshPromise;
-    if (next) response = await send(next.accessToken);
-    else { localStorage.removeItem('ae-session'); window.dispatchEvent(new Event('ae-auth-expired')); throw new Error('Session expired. Please sign in again.'); }
-  }
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId });
-    if (response.status === 429) {
-      const retryAfter = response.headers.get('retry-after');
-      const seconds = retryAfter ? Number(retryAfter) : NaN;
-      const wait = Number.isFinite(seconds) ? ` Try again in ${Math.max(1, Math.ceil(seconds / 60))} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}.` : ' Please try again later.';
-      const message = body.error || 'Too many requests.';
-      throw new Error(message.endsWith('Please try again later.') ? message : message + wait);
-    }
-    throw new Error(body.error || `Request failed (${response.status})`);
-  }
-  return body;
-}
 
 export function Shell({ title, session, onLogout, onNavigate, children }: { title: string; session: Session; onLogout: () => void; onNavigate?: (page: AdminPage) => void; children: React.ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -112,7 +69,7 @@ export function Shell({ title, session, onLogout, onNavigate, children }: { titl
 
 function Login({ onLogin }: { onLogin: (session: Session) => void }) {
   const [employee, setEmployee] = useState(true); const [loginId, setLoginId] = useState(''); const [password, setPassword] = useState(''); const [showPassword, setShowPassword] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const submit = async (event: React.FormEvent) => { event.preventDefault(); if (busy) return; setBusy(true); setError(''); try { const normalizedId = employee ? normalizeEmployeeId(loginId) : loginId.trim().toLowerCase(); const result = await api(employee ? '/auth/employee/login' : '/auth/admin/login', { method: 'POST', body: JSON.stringify({ loginId: normalizedId, password }) }); const session = { accessToken: result.accessToken, refreshToken: result.refreshToken, role: employee ? 'EMPLOYEE' : result.role, employeeId: employee ? normalizedId : undefined, mustChangePassword: result.mustChangePassword } as Session; localStorage.setItem('ae-session', JSON.stringify(session)); onLogin(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
+  const submit = async (event: React.FormEvent) => { event.preventDefault(); if (busy) return; setBusy(true); setError(''); try { const normalizedId = employee ? normalizeEmployeeId(loginId) : loginId.trim().toLowerCase(); const result = await api(employee ? '/auth/employee/login' : '/auth/admin/login', { method: 'POST', body: JSON.stringify({ loginId: normalizedId, password }) }); const session = { accessToken: result.accessToken, refreshToken: result.refreshToken, role: employee ? 'EMPLOYEE' : result.role, employeeId: employee ? normalizedId : undefined, mustChangePassword: result.mustChangePassword } as Session; storeSession(session); onLogin(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   return <div className="auth"><form className="card" onSubmit={submit}><p className="eyebrow">AE GLOBAL ATTENDANCE</p><h1>Sign in</h1><div className="switch"><button type="button" className={employee ? 'active' : ''} onClick={() => { setEmployee(true); setPassword(''); setShowPassword(false); setError(''); }}>Employee</button><button type="button" className={!employee ? 'active' : ''} onClick={() => { setEmployee(false); setShowPassword(false); setError(''); }}>Admin</button></div><label>{employee ? 'Employee ID' : 'Admin ID or email'}<input value={loginId} onChange={e => setLoginId(e.target.value)} placeholder={employee ? 'AE100' : 'Admin ID or email'} autoCapitalize={employee ? 'characters' : 'none'} required /></label><label>Password<span className="password-input"><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} autoComplete={employee ? 'current-password' : 'current-password'} required /><button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(visible => !visible)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.75"/>{showPassword && <path d="M4 4l16 16"/>}</svg></button></span></label>{employee && <p className="muted">New employee accounts use the Employee ID as the initial password.</p>}{error && <p className="error">{error}</p>}<button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Continue'}</button></form></div>;
 }
 
@@ -177,7 +134,7 @@ function AdminMonthlyAttendancePage({ session, onLogout, onNavigate }: { session
   const visibleRows = selectedDate ? (report?.rows ?? []).filter((row: any) => row.date === selectedDate) : (report?.rows ?? []);
   const exportCsv = async () => {
     try {
-      const response = await fetch(`${API}/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}&format=csv`, { headers: { authorization: `Bearer ${session.accessToken}` } });
+      const response = await authorizedFetch(`/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}&format=csv`);
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Unable to export report');
       const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `attendance-${month}-${employeeId.toLowerCase()}.csv`; link.click(); URL.revokeObjectURL(url);
     } catch (e) { setError((e as Error).message); }
@@ -287,6 +244,10 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
   const [location, setLocation] = useState<any>();
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  // The polling effect below is set up once, so it must read `busy` through a
+  // ref; a captured `busy` would always be the initial `false`.
+  const busyRef = useRef(false);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
   const load = async () => {
     const [profile, current, records] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]);
     setEmployee(profile); setToday(current); setHistory(records);
@@ -299,20 +260,23 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
   };
   useEffect(() => {
     let active = true;
-    const refresh = async (includeLocation: boolean) => {
+    // api() always sends the latest stored token, so this long-lived closure
+    // never polls with an expired one. The gate prevents overlapping runs and
+    // collapses focus + visibilitychange (which fire together) into one run.
+    const gate = createPollGate(async () => {
       try {
         await load();
-        if (includeLocation && active) await checkLocation();
+        if (active) await checkLocation();
       } catch (error) {
         if (active) setMessage((error as Error).message);
       }
-    };
-    void refresh(true);
+    }, { minIntervalMs: 5000, isBlocked: () => busyRef.current });
+    void gate.trigger({ force: true });
     const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !busy) void refresh(true);
+      if (document.visibilityState === 'visible') void gate.trigger();
     }, 30000);
     const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') void refresh(true);
+      if (document.visibilityState === 'visible') void gate.trigger();
     };
     window.addEventListener('focus', refreshOnReturn);
     document.addEventListener('visibilitychange', refreshOnReturn);
@@ -342,9 +306,11 @@ function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; on
   return <Shell title={employeeLabel} session={session} onLogout={onLogout}><section className="hero"><div><p className="eyebrow">EMPLOYEE DASHBOARD</p><h1>{employeeLabel}</h1><p className="muted">Employee ID: {employeeId}</p></div><span className="pill">{today?.punchOut ? 'COMPLETED' : today?.punchIn ? 'WORKING' : 'NOT PUNCHED'}</span></section><section className="grid"><div className="card stat"><span>Today's punch in</span><strong>{time(today?.punchIn?.timestamp)}</strong></div><div className="card stat"><span>Today's punch out</span><strong>{time(today?.punchOut?.timestamp)}</strong></div><div className="card stat"><span>Current location</span><strong className={location?.locationVerified ? 'good' : location ? 'bad' : ''}>{location ? (location.locationVerified ? 'INSIDE' : 'OUTSIDE') : '--'}</strong></div></section><div className="card location"><div className="table-head"><h2>Saved punch locations</h2><button onClick={() => void checkLocation()} disabled={busy}>Check again</button></div><div className="location-grid"><div><span>Punch-in location</span><strong>{locationText(today?.punchIn)}</strong><small>{today?.punchIn ? time(today.punchIn.timestamp) : 'Not punched in'}</small></div><div><span>Punch-out location</span><strong>{locationText(today?.punchOut)}</strong><small>{today?.punchOut ? time(today.punchOut.timestamp) : 'Not punched out'}</small></div><div><span>Office</span><strong>{location?.officeName || today?.punchIn?.locationName || '--'}</strong></div><div><span>Latest status</span><strong className={location?.locationVerified ? 'good' : location ? 'bad' : ''}>{location ? (location.locationVerified ? 'INSIDE OFFICE' : 'OUTSIDE / INACCURATE') : 'NOT CHECKED'}</strong></div></div></div><div className="card action"><div className="actions"><button className="primary" disabled={busy || !!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_IN')}>PUNCH IN</button><button disabled={busy || !today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_OUT')}>PUNCH OUT</button></div>{message && <p className="notice">{message}</p>}</div><div className="card attendance-history"><div className="table-head"><h2>Attendance history</h2><label>Month<select value={selectedMonth} onChange={event => setSelectedMonth(event.target.value)}><option value="ALL">All months</option>{months.map(month => <option key={month} value={month}>{new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</option>)}</select></label></div><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Status</th><th>Working time</th></tr></thead><tbody>{visibleHistory.length ? visibleHistory.map((record: any) => <tr key={record.date}><td>{new Date(`${record.date}T00:00:00`).toLocaleDateString()}</td><td>{time(record.punchIn?.timestamp)}</td><td>{time(record.punchOut?.timestamp)}</td><td>{record.status || '--'}</td><td>{record.totalWorkingMinutes ? `${Math.floor(record.totalWorkingMinutes / 60)}h ${record.totalWorkingMinutes % 60}m` : '--'}</td></tr>) : <tr><td colSpan={5}>No attendance records for this month.</td></tr>}</tbody></table></div></div></Shell>;
 }
 function EmployeeWorkspace({ session, onLogout }: { session: Session; onLogout: () => void }) { const [page, setPage] = useState<AdminPage>(window.location.hash === '#employee-history' ? 'employee-history' : window.location.hash === '#eod-reports' ? 'eod-reports' : window.location.hash === '#salary-slips' ? 'salary-slips' : window.location.hash === '#employee-leaves' ? 'employee-leaves' : window.location.hash === '#employee-holidays' ? 'employee-holidays' : window.location.hash === '#employee-announcements' ? 'employee-announcements' : window.location.hash === '#change-password' ? 'change-password' : 'dashboard'); useEffect(() => { const onHashChange = () => setPage(window.location.hash === '#employee-history' ? 'employee-history' : window.location.hash === '#eod-reports' ? 'eod-reports' : window.location.hash === '#salary-slips' ? 'salary-slips' : window.location.hash === '#employee-leaves' ? 'employee-leaves' : window.location.hash === '#employee-holidays' ? 'employee-holidays' : window.location.hash === '#employee-announcements' ? 'employee-announcements' : window.location.hash === '#change-password' ? 'change-password' : 'dashboard'); window.addEventListener('hashchange', onHashChange); return () => window.removeEventListener('hashchange', onHashChange); }, []); const props = { session, onLogout, onNavigate: setPage, api, Shell }; if (page === 'eod-reports') return <EodReportsPage {...props} employee />; if (page === 'salary-slips') return <PayrollPage {...props} employee />; if (page === 'employee-history') return <EmployeeHistoryPage session={session} onLogout={onLogout} onNavigate={setPage} />; if (page === 'employee-leaves') return <EmployeeLeavePage session={session} onLogout={onLogout} />; if (page === 'employee-holidays') return <EmployeeHolidayPage {...props} />; if (page === 'employee-announcements') return <EmployeeAnnouncementPage {...props} />; if (page === 'change-password') return <ChangePasswordPage session={session} onLogout={onLogout} onNavigate={setPage} />; return <EmployeeStatusHomeTracked session={session} onLogout={onLogout} />; }
-function readStoredSession(): Session | null { try { const raw = localStorage.getItem('ae-session'); if (!raw) return null; const value = JSON.parse(raw); return value && typeof value === 'object' && typeof value.accessToken === 'string' && ['SUPER_ADMIN', 'ADMIN', 'EMPLOYEE'].includes(value.role) ? value as Session : null; } catch { localStorage.removeItem('ae-session'); return null; } }
 class AppErrorBoundary extends React.Component<React.PropsWithChildren, { error: Error | null }> { state = { error: null as Error | null }; static getDerivedStateFromError(error: Error) { return { error }; } render() { if (this.state.error) return <div className="auth"><div className="card"><h1>Application error</h1><p className="error">{this.state.error.message || 'The page could not be displayed.'}</p><button className="primary" onClick={() => window.location.reload()}>Reload application</button></div></div>; return this.props.children; } }
-function App() { const [session, setSession] = useState<Session | null>(() => readStoredSession()); const logout = () => { localStorage.removeItem('ae-session'); setSession(null); }; useEffect(() => { const expire = () => setSession(null); const refreshed = (event: Event) => setSession((event as CustomEvent<Session>).detail); window.addEventListener('ae-auth-expired', expire); window.addEventListener('ae-session-refreshed', refreshed); return () => { window.removeEventListener('ae-auth-expired', expire); window.removeEventListener('ae-session-refreshed', refreshed); }; }, []); return <><InstallPrompt />{!session ? <Login onLogin={setSession} /> : session.role !== 'EMPLOYEE' ? <AdminWorkspace session={session} onLogout={logout} /> : <EmployeeWorkspace session={session} onLogout={logout} />}</>; }
+// Session state follows the shared store: sign-in, refresh and sign-out in this
+// tab and in other tabs (storage events). Views are keyed by account identity so
+// that if another tab signs in as a different user, no stale data is shown.
+function App() { const [session, setSession] = useState<Session | null>(() => getSession()); const logout = () => { clearSession(); setSession(null); }; useEffect(() => { setSession(getSession()); return subscribeToSession(setSession); }, []); const identity = sessionIdentity(session); return <><InstallPrompt />{!session ? <Login onLogin={setSession} /> : session.role !== 'EMPLOYEE' ? <AdminWorkspace key={identity} session={session} onLogout={logout} /> : <EmployeeWorkspace key={identity} session={session} onLogout={logout} />}</>; }
 function ChangePasswordPage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -356,7 +322,7 @@ function ChangePasswordPage({ session, onLogout, onNavigate }: { session: Sessio
     event.preventDefault(); setMessage(''); setError('');
     if (newPassword !== confirmPassword) return setError('New passwords do not match.');
     if (newPassword.length < 6) return setError('New password must be at least 6 characters.');
-    try { await api('/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }, session); const next = { ...session, mustChangePassword: false }; localStorage.setItem('ae-session', JSON.stringify(next)); setMessage('Password changed successfully.'); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); } catch (e) { setError((e as Error).message); }
+    try { await api('/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }, session); updateSession({ mustChangePassword: false }); setMessage('Password changed successfully.'); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); } catch (e) { setError((e as Error).message); }
   };
   const passwordField = (key: string, label: string, value: string, onChange: (value: string) => void, minLength?: number) => <label>{label}<span style={{ position: 'relative', display: 'block' }}><input style={{ width: '100%', paddingRight: 48 }} type={visibleFields[key] ? 'text' : 'password'} value={value} onChange={event => onChange(event.target.value)} minLength={minLength} required /><button type="button" aria-label={visibleFields[key] ? `Hide ${label}` : `Show ${label}`} onClick={() => setVisibleFields(fields => ({ ...fields, [key]: !fields[key] }))} style={{ position: 'absolute', right: 6, top: 5, padding: '6px 9px', border: 0, background: 'transparent', fontSize: 16 }}>{visibleFields[key] ? '🙈' : '👁'}</button></span></label>;
   const accountLabel = session.role === 'SUPER_ADMIN' ? 'SUPER ADMIN' : session.role;
