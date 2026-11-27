@@ -255,8 +255,34 @@ router.post('/employee/location/check', requireAuth, requireEmployee, async (req
 
 
 
-router.get('/employee/attendance/today', requireAuth, requireEmployee, async (req, res, next) => { try { res.json(await Attendance.findOne({ employeeId: req.auth!.employeeId, date: businessDate() }).lean()); } catch(e) { next(e); } });
-router.get('/employee/attendance', requireAuth, requireEmployee, async (req, res, next) => { try { res.json(await Attendance.find({ employeeId: req.auth!.employeeId }).sort({ date: -1 }).lean()); } catch(e) { next(e); } });
+// Employees see their attendance without any record of admin corrections.
+const stripPunch = (punch: any) => { if (!punch) return punch; const { manuallyAdjusted, adjustedBy, adjustedAt, verificationMode, ...rest } = punch; return rest; };
+const forEmployee = (row: any) => { if (!row) return row; const { manuallyAdjusted, statusOverridden, lastAdjustedBy, lastAdjustedAt, ...rest } = row; return { ...rest, punchIn: stripPunch(rest.punchIn), punchOut: stripPunch(rest.punchOut) }; };
+// Every day of a month for the signed-in employee — including absent days, leave, holidays and weekly offs —
+// using the same calculation as the admin report and payroll.
+router.get('/employee/attendance/month', requireAuth, requireEmployee, async (req, res, next) => { try {
+  const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).default(businessDate().slice(0, 7)).parse(req.query.month || undefined);
+  const employee = await Employee.findOne({ employeeId: req.auth!.employeeId }).select('employeeId name department joiningDate leavingDate officeId').lean();
+  if (!employee) return res.status(404).json({ error: 'Employee not found' });
+  const { start, end } = monthBounds(month);
+  const [attendance, leaves, holidays, first] = await Promise.all([
+    Attendance.find({ employeeId: employee.employeeId, date: { $gte: start, $lte: end } }).lean(),
+    Leave.find({ employeeId: employee.employeeId, status: 'APPROVED', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
+    Holiday.find({ status: 'ACTIVE', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
+    Attendance.findOne({ employeeId: employee.employeeId }).sort({ date: 1 }).select('date').lean()
+  ]);
+  const report = buildMonthlyAttendance({ month, employees: [employee], attendance, leaves, holidays });
+  const summary: any = report.summaries[0];
+  const joined = employee.joiningDate ? new Date(employee.joiningDate).toISOString().slice(0, 7) : undefined;
+  const firstMonth = [joined, first?.date?.slice(0, 7)].filter(Boolean).sort()[0] ?? businessDate().slice(0, 7);
+  res.json({
+    month, firstMonth,
+    summary: { present: summary.present, absent: summary.absent, halfDays: summary.halfDays, late: summary.late, onLeave: summary.onLeave, holidays: summary.holidays, weeklyOffs: summary.weeklyOffs, incomplete: summary.incompleteAttendance, lopDays: summary.lopDays, totalWorkingMinutes: summary.totalWorkingMinutes, workingDays: summary.totalWorkingDays },
+    rows: report.rows.slice().reverse().map((row: any) => ({ date: row.date, status: row.status, totalWorkingMinutes: row.totalWorkingMinutes, punchIn: stripPunch(row.punchIn), punchOut: stripPunch(row.punchOut) }))
+  });
+} catch (e) { next(e); } });
+router.get('/employee/attendance/today', requireAuth, requireEmployee, async (req, res, next) => { try { res.json(forEmployee(await Attendance.findOne({ employeeId: req.auth!.employeeId, date: businessDate() }).lean())); } catch(e) { next(e); } });
+router.get('/employee/attendance', requireAuth, requireEmployee, async (req, res, next) => { try { res.json((await Attendance.find({ employeeId: req.auth!.employeeId }).sort({ date: -1 }).lean()).map(forEmployee)); } catch(e) { next(e); } });
 router.get('/admin/reports/monthly', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const employeeId = z.string().regex(/^(ALL|[A-Z]{2,10}\d{1,10})$/).default('ALL').parse(req.query.employeeId ?? 'ALL');
@@ -350,7 +376,7 @@ const punchHandler = (type: 'PUNCH_IN' | 'PUNCH_OUT') => async (req: any, res: a
     LocationEvent.create({ employeeId, timestamp, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, distanceFromOffice: geo.distanceFromOffice, locationVerified: true, officeId: office._id, source: type }),
     audit(req, type === 'PUNCH_IN' ? 'PUNCH_IN_SUCCESS' : 'PUNCH_OUT_SUCCESS', employeeId, { distanceMeters: location.distanceMeters, accuracyMeters: location.accuracyMeters })
   ]);
-  res.status(201).json({ ...attendance.toObject(), verification: 'LOCATION', location });
+  res.status(201).json({ ...forEmployee(attendance.toObject()), verification: 'LOCATION', location });
 } catch (e) { next(e); } };
 router.post(['/attendance/punch-in', '/employee/attendance/PUNCH_IN'], requireAuth, requireEmployee, punchHandler('PUNCH_IN'));
 router.post(['/attendance/punch-out', '/employee/attendance/PUNCH_OUT'], requireAuth, requireEmployee, punchHandler('PUNCH_OUT'));

@@ -115,3 +115,30 @@ describe('removed endpoints', () => {
     expect((await post('/api/attendance/unrestricted/PUNCH_IN', FAR_AWAY)).status).toBe(404);
   });
 });
+
+describe('employee month view', () => {
+  it('lists every past day of the month, including absent days, without correction details', async () => {
+    const month = businessDate().slice(0, 7);
+    const firstDay = `${month}-01`;
+    vi.spyOn(Employee, 'findOne').mockImplementation((() => query({ employeeId: 'AE100', name: 'Test Employee', status: 'ACTIVE', joiningDate: new Date('2020-01-01T00:00:00Z') })) as any);
+    vi.spyOn(Attendance, 'find').mockImplementation((() => query([{ employeeId: 'AE100', date: firstDay, status: 'PRESENT', manuallyAdjusted: true, punchIn: { timestamp: new Date(`${firstDay}T04:00:00Z`), manuallyAdjusted: true, adjustedBy: 'admin' } }])) as any);
+    vi.spyOn(Attendance, 'findOne').mockImplementation((() => query({ date: '2026-01-05' })) as any);
+    vi.spyOn(mongoose.model('Leave'), 'find').mockImplementation((() => query([])) as any);
+    vi.spyOn(mongoose.model('Holiday'), 'find').mockImplementation((() => query([])) as any);
+    const result = await call(server.url, `/api/employee/attendance/month?month=${month}`, { token: token(), ip });
+    expect(result.status).toBe(200);
+    // Days up to yesterday always appear; today appears only once it has a punch (or is a day off).
+    const days = Number(businessDate().slice(8, 10));
+    expect(result.body.rows.length).toBeGreaterThanOrEqual(days - 1);
+    expect(result.body.rows.length).toBeLessThanOrEqual(days);
+    const todayRow = result.body.rows.find((row: any) => row.date === businessDate());
+    expect(todayRow?.status).not.toBe('ABSENT');
+    const statuses = result.body.rows.map((row: any) => row.status);
+    if (result.body.rows.length > 2) expect(statuses).toContain('ABSENT');
+    const first = result.body.rows.find((row: any) => row.date === firstDay);
+    expect(first.punchIn.adjustedBy).toBeUndefined();
+    expect(first.punchIn.manuallyAdjusted).toBeUndefined();
+    expect(result.body.firstMonth).toBe('2020-01');
+  });
+});
+

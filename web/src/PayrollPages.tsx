@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
 import { ApiError, downloadFile, type Session } from './session';
 import { businessMonth, daysInMonth, formatMonth } from './dates';
@@ -130,7 +131,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
 
     <div className="card">
       <div className="toolbar">
-        <label>Payroll month<input type="month" value={period} max={businessMonth()} onChange={event => event.target.value && setPeriod(event.target.value)} required /></label>
+        <label>Payroll month<MonthPicker label="Payroll month" value={period} max={businessMonth()} onChange={value => value && setPeriod(value)} required /></label>
         <label className="grow">Employee<SearchSelect label="Employee" value={employeeId} onChange={value => void pick(value)} placeholder="Choose an employee" searchPlaceholder="Search name or ID" options={employeeOptions(employees).map(option => ({ ...option, label: done.has(option.value) ? `${option.label} · generated` : option.label }))} /></label>
       </div>
       {previewing && <Empty>Loading attendance…</Empty>}
@@ -242,7 +243,7 @@ function SalaryStructure({ employees, session, api, onClose, onSaved }: { employ
     <Notice kind="error">{error}</Notice>
     <form className="form-grid" onSubmit={save}>
       <label>Employee<SearchSelect label="Employee" value={employeeId} onChange={value => void choose(value)} placeholder="Choose an employee" searchPlaceholder="Search name or ID" options={employeeOptions(employees)} required /></label>
-      <label>Effective from<input type="date" value={effectiveFrom} onChange={event => setEffectiveFrom(event.target.value)} required /></label>
+      <label>Effective from<DatePicker label="Effective from" value={effectiveFrom} onChange={setEffectiveFrom} required /></label>
       {[...EARNINGS, ...DEDUCTIONS].map(([field, label]) => <label key={field}>{label}<input type="number" min={0} step="0.01" inputMode="decimal" value={values[field]} onChange={event => setValues({ ...values, [field]: event.target.value })} required={field === 'basicSalary'} /></label>)}
       <p className="hint span-all">Monthly gross: <strong>{money('INR', gross)}</strong>. Saving creates a new version from the effective date; earlier payroll is not changed.</p>
       <div className="form-actions span-all"><button type="button" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button></div>

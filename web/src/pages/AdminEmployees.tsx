@@ -1,4 +1,5 @@
 import { businessDate } from '../dates';
+import { DatePicker } from '../DatePicker';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, type Session } from '../session';
 import { Modal, Notice, PageHeader, PasswordInput, Shell } from '../Shell';
@@ -91,7 +92,7 @@ export default function AdminEmployees({ session }: { session: Session }) {
         {field('department', 'Department')}
         {field('email', 'Email', { type: 'email' })}
         {field('phone', 'Phone', { type: 'tel' })}
-        {field('joiningDate', 'Joining date', { type: 'date', required: true, max: businessDate() })}
+        <label>Joining date<DatePicker label="Joining date" value={form.joiningDate} onChange={value => setForm({ ...form, joiningDate: value })} required /></label>
         <p className="hint span-all">Salary is calculated from the joining date. The password is the Employee ID. The employee can change it later from Change password.</p>
         <Notice kind="error">{error}</Notice>
         <div className="form-actions span-all"><button type="button" onClick={() => setCreating(false)}>Cancel</button><button className="primary" type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create employee'}</button></div>
@@ -106,7 +107,7 @@ export default function AdminEmployees({ session }: { session: Session }) {
         {editField('department', 'Department')}
         {editField('email', 'Email', { type: 'email' })}
         {editField('phone', 'Phone', { type: 'tel' })}
-        <label>Joining date<input type="date" value={editing.joiningDate ? String(editing.joiningDate).slice(0, 10) : ''} onChange={event => setEditing({ ...editing, joiningDate: event.target.value })} /></label>
+        <label>Joining date<DatePicker label="Joining date" value={editing.joiningDate ? String(editing.joiningDate).slice(0, 10) : ''} onChange={value => setEditing({ ...editing, joiningDate: value })} /></label>
         <Notice kind="error">{error}</Notice>
         <div className="form-actions span-all"><button type="button" onClick={() => setEditing(null)}>Cancel</button><button className="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
       </form>

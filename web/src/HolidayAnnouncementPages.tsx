@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { DatePicker, DateTimePicker } from './DatePicker';
 import { SearchSelect } from './SearchSelect';
 import type { Session } from './session';
 import { businessDate, formatDate, formatDateTime, istInputToIso, isoToIstInput } from './dates';
@@ -176,8 +177,8 @@ export function AdminHolidayPage({ session, api }: Props) {
       <form className="form-grid" onSubmit={save}>
         <div className="span-all"><Notice kind="error">{error}</Notice></div>
         <label className="span-all">Holiday name<input required minLength={2} value={editing.title} onChange={event => set({ title: event.target.value })} placeholder="Diwali" /></label>
-        <label>Start date<input type="date" required value={editing.startDate} onChange={event => set({ startDate: event.target.value, endDate: editing.endDate < event.target.value ? event.target.value : editing.endDate })} /></label>
-        <label>End date<input type="date" required min={editing.startDate} value={editing.endDate} onChange={event => set({ endDate: event.target.value })} /></label>
+        <label>Start date<DatePicker label="Start date" required value={editing.startDate} onChange={value => set({ startDate: value, endDate: !editing.endDate || editing.endDate < value ? value : editing.endDate })} /></label>
+        <label>End date<DatePicker label="End date" required min={editing.startDate} rangeStart={editing.startDate} value={editing.endDate} onChange={value => set({ endDate: value })} /></label>
         <label className="span-all">Note (optional)<input value={editing.description ?? ''} onChange={event => set({ description: event.target.value })} placeholder="Office closed" /></label>
         <label className="span-all">Visibility<SearchSelect label="Visibility" value={editing.status ?? 'ACTIVE'} onChange={value => set({ status: value })} options={[{ value: 'ACTIVE', label: 'Published — employees can see it' }, { value: 'INACTIVE', label: 'Hidden — only admins can see it' }]} /></label>
         <div className="form-actions span-all"><button type="button" onClick={() => setEditing(null)}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : editing._id ? 'Save changes' : 'Add holiday'}</button></div>
@@ -246,8 +247,8 @@ export function AdminAnnouncementPage({ session, api }: Props) {
         <div className="span-all"><Notice kind="error">{error}</Notice></div>
         <label className="span-all">Title<input required value={editing.title} onChange={event => set({ title: event.target.value })} placeholder="Office closed on Friday" /></label>
         <label className="span-all">Message<textarea required rows={6} value={editing.body} onChange={event => set({ body: event.target.value })} /></label>
-        <label>Show from (optional)<input type="datetime-local" value={editing.publishAt ?? ''} onChange={event => set({ publishAt: event.target.value })} /></label>
-        <label>Hide after (optional)<input type="datetime-local" value={editing.expiresAt ?? ''} onChange={event => set({ expiresAt: event.target.value })} /></label>
+        <label>Show from (optional)<DateTimePicker label="Show from" value={editing.publishAt ?? ''} onChange={value => set({ publishAt: value })} /></label>
+        <label>Hide after (optional)<DateTimePicker label="Hide after" defaultTime="18:30" min={editing.publishAt ? editing.publishAt.slice(0, 10) : undefined} value={editing.expiresAt ?? ''} onChange={value => set({ expiresAt: value })} /></label>
         <p className="hint span-all">Times are India time. Leave “Show from” empty to show it as soon as it is published.</p>
         <div className="form-actions span-all">
           <button type="button" onClick={() => setEditing(null)}>Cancel</button>

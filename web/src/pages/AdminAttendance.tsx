@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { DatePicker, DateTimePicker, MonthPicker } from '../DatePicker';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
 import { api, downloadFile, type Session } from '../session';
 import { businessDate, businessMonth, daysInMonth, formatDate, formatDuration, formatMonth, formatTime, istInputToIso, isoToIstInput } from '../dates';
@@ -56,8 +57,8 @@ export default function AdminAttendance({ session }: { session: Session }) {
     <div className="card">
       <div className="toolbar">
         <label className="grow">Employee<SearchSelect label="Employee" value={employeeId} onChange={setEmployeeId} searchPlaceholder="Search name or ID" options={[{ value: 'ALL', label: 'All employees', hint: `${employees.length} active` }, ...employeeOptions(employees)]} /></label>
-        <label>Month<input type="month" value={month} max={businessMonth()} onChange={event => { setMonth(event.target.value); if (day && !day.startsWith(event.target.value)) setDay(''); }} /></label>
-        <label>Day<input type="date" value={day} min={`${month}-01`} max={`${month}-${String(daysInMonth(month)).padStart(2, '0')}`} onChange={event => setDay(event.target.value)} /></label>
+        <label>Month<MonthPicker label="Month" value={month} max={businessMonth()} onChange={value => { setMonth(value); if (day && !day.startsWith(value)) setDay(''); }} /></label>
+        <label>Day<DatePicker label="Day" placeholder="Whole month" value={day} min={`${month}-01`} max={[`${month}-${String(daysInMonth(month)).padStart(2, '0')}`, businessDate()].sort()[0]} onChange={setDay} /></label>
         <label>Status<SearchSelect label="Status" value={statusFilter} onChange={setStatusFilter} options={[{ value: '', label: 'All statuses' }, ...[...STATUSES, ['HOLIDAY', 'Holiday'], ['WEEKLY_OFF', 'Weekly off']].map(([value, label]) => ({ value, label: counts[value] ? `${label} (${counts[value]})` : label }))]} /></label>
         <div className="toolbar-buttons">{day ? <button className="small" onClick={() => setDay('')}>Whole month</button> : <button className="small" onClick={() => { setMonth(businessMonth()); setDay(businessDate()); }}>Today</button>}</div>
       </div>
@@ -75,8 +76,8 @@ export default function AdminAttendance({ session }: { session: Session }) {
         {loading ? <tr><td colSpan={7}>Loading…</td></tr> : rows.length ? rows.map((row: any) => <tr key={`${row.employeeId}-${row.date}`}>
           <td data-label="Date">{formatDate(row.date)}</td>
           <td data-label="Employee"><strong>{row.name}</strong><br /><small className="muted">{row.employeeId}</small></td>
-          <td data-label="Punch in">{formatTime(row.punchIn?.timestamp)}{row.punchIn && <><br /><small className="muted">{row.punchIn.locationName || 'Office'}{row.punchIn.distanceFromOffice != null ? ` · ${Math.round(row.punchIn.distanceFromOffice)} m` : ''}{row.punchIn.manuallyAdjusted ? ' · corrected' : ''}</small></>}</td>
-          <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}{row.punchOut && <><br /><small className="muted">{row.punchOut.locationName || 'Office'}{row.punchOut.distanceFromOffice != null ? ` · ${Math.round(row.punchOut.distanceFromOffice)} m` : ''}{row.punchOut.manuallyAdjusted ? ' · corrected' : ''}</small></>}</td>
+          <td data-label="Punch in">{formatTime(row.punchIn?.timestamp)}{row.punchIn && <><br /><small className="muted">{row.punchIn.locationName || 'Office'}{row.punchIn.distanceFromOffice != null ? ` · ${Math.round(row.punchIn.distanceFromOffice)} m` : ''}</small></>}</td>
+          <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}{row.punchOut && <><br /><small className="muted">{row.punchOut.locationName || 'Office'}{row.punchOut.distanceFromOffice != null ? ` · ${Math.round(row.punchOut.distanceFromOffice)} m` : ''}</small></>}</td>
           <td data-label="Hours">{row.totalWorkingMinutes ? formatDuration(row.totalWorkingMinutes) : '--'}</td>
           <td data-label="Status"><span className={`tag ${statusTone(row.status)}`}>{String(row.status || '--').replace('_', ' ')}</span></td>
           {isSuperAdmin && <td data-label=""><button className="small" onClick={() => beginCorrection(row)}>Correct</button></td>}
@@ -87,10 +88,10 @@ export default function AdminAttendance({ session }: { session: Session }) {
     {editing && <Modal title={`${editing.employeeName} · ${formatDate(editing.originalDate)}`} eyebrow="SUPER ADMIN CORRECTION" onClose={() => setEditing(null)}>
       <form className="form-grid" onSubmit={saveCorrection}>
         <p className="hint span-all">Times are in IST. Leave the status on Automatic unless you need to override it; for leave, record it under Leave instead. This writes directly to attendance and keeps a permanent before/after audit record. Approved or published payroll for the month is reopened for review.</p>
-        <label>Attendance date<input type="date" value={editing.date} max={businessDate()} onChange={event => event.target.value && moveDate(event.target.value)} required /></label>
+        <label>Attendance date<DatePicker label="Attendance date" value={editing.date} max={businessDate()} onChange={value => value && moveDate(value)} required /></label>
         <label>Status<SearchSelect label="Status" value={editing.status} onChange={status => setEditing({ ...editing, status })} options={[{ value: '', label: 'Automatic (from punch-in time)' }, ...STATUSES.filter(([value]) => value !== 'ON_LEAVE').map(([value, label]) => ({ value, label }))]} /></label>
-        <label>Punch in<input type="datetime-local" value={editing.punchInAt} onChange={event => setEditing({ ...editing, punchInAt: event.target.value })} /></label>
-        <label>Punch out<input type="datetime-local" value={editing.punchOutAt} onChange={event => setEditing({ ...editing, punchOutAt: event.target.value })} /></label>
+        <label>Punch in<DateTimePicker label="Punch in" defaultTime="10:00" max={businessDate()} value={editing.punchInAt} onChange={value => setEditing({ ...editing, punchInAt: value })} /></label>
+        <label>Punch out<DateTimePicker label="Punch out" defaultTime="18:30" min={editing.punchInAt ? editing.punchInAt.slice(0, 10) : undefined} value={editing.punchOutAt} onChange={value => setEditing({ ...editing, punchOutAt: value })} /></label>
         <Notice kind="error">{error}</Notice>
         <div className="form-actions span-all"><button type="button" onClick={() => setEditing(null)}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save audited correction'}</button></div>
       </form>

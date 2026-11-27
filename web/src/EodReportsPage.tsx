@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
 import type { Session } from './session';
-import { businessDate, formatDate, formatDateTime } from './dates';
+import { businessDate, businessMonth, formatDate, formatDateTime } from './dates';
 import { Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any; employee?: boolean };
@@ -79,7 +80,7 @@ export default function EodReportsPage({ session, api, employee = false }: Props
     {employee && <div className="card" ref={editor}>
       <div className="card-head"><h2>{draft.id ? 'Continue draft' : "Today's report"}</h2>{draft.id && <button className="small" onClick={() => setDraft(blank())}>Start a new report</button>}</div>
       <div className="form-grid">
-        <label>Report date<input type="date" value={draft.reportDate} max={businessDate()} onChange={event => setDraft({ ...draft, reportDate: event.target.value })} /></label>
+        <label>Report date<DatePicker label="Report date" value={draft.reportDate} max={businessDate()} onChange={value => setDraft({ ...draft, reportDate: value })} required /></label>
         <label>Title (optional)<input value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} placeholder="Daily outreach and applications" maxLength={160} /></label>
         <label className="span-all">Work summary<textarea rows={10} value={draft.reportContent} onChange={event => setDraft({ ...draft, reportContent: event.target.value })} placeholder={'Agents reached: 41\nProposals sent: 13\n\nOther work:\n- Followed up on pending applications'} /></label>
       </div>
@@ -94,8 +95,8 @@ export default function EodReportsPage({ session, api, employee = false }: Props
       <div className="toolbar">
         {!employee && <label className="grow">Search<input type="search" value={filters.search} placeholder="Name or employee ID" onChange={event => filter({ search: event.target.value, employeeId: '' })} /></label>}
         {!employee && <label>Employee<SearchSelect label="Employee" value={filters.employeeId} onChange={value => filter({ employeeId: value, search: '' })} searchPlaceholder="Search name or ID" options={[{ value: '', label: 'All employees' }, ...employeeOptions(employees)]} /></label>}
-        <label>Date<input type="date" value={filters.date} onChange={event => filter({ date: event.target.value, month: '' })} /></label>
-        <label>Month<input type="month" value={filters.month} onChange={event => filter({ month: event.target.value, date: '' })} /></label>
+        <label>Date<DatePicker label="Date" placeholder="Any date" value={filters.date} max={businessDate()} onChange={value => filter({ date: value, month: '' })} /></label>
+        <label>Month<MonthPicker label="Month" placeholder="Any month" value={filters.month} max={businessMonth()} clearable onChange={value => filter({ month: value, date: '' })} /></label>
         <label>Status<SearchSelect label="Status" value={filters.status} onChange={value => filter({ status: value })} options={[{ value: '', label: 'All' }, { value: 'SUBMITTED', label: 'Submitted' }, { value: 'DRAFT', label: 'Draft' }]} /></label>
         {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && <div className="toolbar-buttons"><button className="small" onClick={() => filter(NO_FILTERS)}>Clear filters</button></div>}
       </div>

@@ -1,41 +1,70 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SearchSelect } from '../SearchSelect';
 import { api, type Session } from '../session';
-import { businessMonth, formatDate, formatDuration, formatMonth, formatTime } from '../dates';
+import { businessDate, businessMonth, formatDate, formatDuration, formatMonth, formatTime } from '../dates';
 import { Notice, PageHeader, Shell } from '../Shell';
 
+const LABEL: Record<string, string> = { PRESENT: 'Present', LATE: 'Late', HALF_DAY: 'Half day', EARLY_LEAVE: 'Early leave', ABSENT: 'Absent', INCOMPLETE: 'No punch-out', ON_LEAVE: 'On leave', HOLIDAY: 'Holiday', WEEKLY_OFF: 'Weekly off' };
+const TONE: Record<string, string> = { PRESENT: 'tag-good', LATE: 'tag-warn', HALF_DAY: 'tag-warn', EARLY_LEAVE: 'tag-warn', ABSENT: 'tag-bad', INCOMPLETE: 'tag-bad', ON_LEAVE: '', HOLIDAY: 'tag-muted', WEEKLY_OFF: 'tag-muted' };
+
+/** All months from the first one with records up to now, newest first. */
+function monthsFrom(first: string) {
+  const out: string[] = [];
+  let [year, month] = businessMonth().split('-').map(Number);
+  while (out.length < 36) {
+    const value = `${year}-${String(month).padStart(2, '0')}`;
+    out.push(value);
+    if (value <= first) break;
+    month--; if (month === 0) { month = 12; year--; }
+  }
+  return out;
+}
+
 export default function EmployeeHistory({ session }: { session: Session }) {
-  const [history, setHistory] = useState<any[]>([]);
   const [month, setMonth] = useState(businessMonth());
+  const [data, setData] = useState<any>(null);
+  const [firstMonth, setFirstMonth] = useState(businessMonth());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  useEffect(() => { void api('/employee/attendance', {}, session).then(setHistory).catch(e => setError(e.message)).finally(() => setLoading(false)); }, []);
-  const months = useMemo(() => Array.from(new Set([businessMonth(), ...history.map(record => record.date.slice(0, 7))])).sort().reverse(), [history]);
-  const rows = useMemo(() => month === 'ALL' ? history : history.filter(record => record.date.startsWith(month)), [history, month]);
-  const presentDays = rows.filter(record => record.punchIn).length;
-  const totalMinutes = rows.reduce((sum, record) => sum + (record.totalWorkingMinutes || 0), 0);
-  const missingPunchOut = rows.filter(record => record.punchIn && !record.punchOut).length;
+  const [filter, setFilter] = useState('');
+
+  useEffect(() => {
+    setLoading(true); setError('');
+    void api(`/employee/attendance/month?month=${month}`, {}, session)
+      .then(result => { setData(result); if (result.firstMonth) setFirstMonth(result.firstMonth); })
+      .catch(e => setError(e.message)).finally(() => setLoading(false));
+  }, [month]);
+
+  const months = useMemo(() => monthsFrom(firstMonth), [firstMonth]);
+  const today = businessDate();
+  const summary = data?.summary;
+  const rows = useMemo(() => (data?.rows ?? []).filter((row: any) => !filter || (filter === 'WORKED' ? ['PRESENT', 'LATE', 'HALF_DAY', 'EARLY_LEAVE'].includes(row.status) : row.status === filter)), [data, filter]);
+  const worked = summary ? summary.present : 0;
+
   return <Shell title="My attendance" session={session}>
-    <PageHeader eyebrow="MY ATTENDANCE" title="Attendance history" subtitle="Your punches and working hours, month by month." />
+    <PageHeader eyebrow="MY ATTENDANCE" title="Attendance history" subtitle="Every day of the month: worked, absent, leave, holidays and weekly offs." />
     <div className="card">
       <div className="toolbar">
-        <label>Month<SearchSelect label="Month" value={month} onChange={setMonth} options={[...months.map(item => ({ value: item, label: formatMonth(item) })), { value: 'ALL', label: 'All months' }]} /></label>
+        <label>Month<SearchSelect label="Month" value={month} onChange={setMonth} options={months.map(item => ({ value: item, label: formatMonth(item) }))} /></label>
+        <label>Show<SearchSelect label="Show" value={filter} onChange={setFilter} options={[{ value: '', label: 'All days' }, { value: 'WORKED', label: 'Worked days' }, { value: 'ABSENT', label: 'Absent days' }, { value: 'INCOMPLETE', label: 'Missing punch-out' }, { value: 'ON_LEAVE', label: 'Leave' }, { value: 'HOLIDAY', label: 'Holidays' }]} /></label>
       </div>
       <div className="metric-grid">
-        <div><span>Days present</span><strong>{presentDays}</strong></div>
-        <div><span>Total hours</span><strong>{formatDuration(totalMinutes)}</strong></div>
-        <div><span>Average per day</span><strong>{presentDays ? formatDuration(totalMinutes / Math.max(1, presentDays - missingPunchOut)) : '--'}</strong></div>
-        <div><span>Missing punch-out</span><strong className={missingPunchOut ? 'bad' : ''}>{missingPunchOut}</strong></div>
+        <div><span>Days present</span><strong>{summary ? summary.present : '--'}</strong></div>
+        <div><span>Days absent</span><strong className={summary?.absent ? 'bad' : ''}>{summary ? summary.absent : '--'}</strong></div>
+        <div><span>Leave</span><strong>{summary ? summary.onLeave : '--'}</strong></div>
+        <div><span>Late marks</span><strong>{summary ? summary.late : '--'}</strong></div>
+        <div><span>Total hours</span><strong>{summary ? formatDuration(summary.totalWorkingMinutes) : '--'}</strong></div>
+        <div><span>Average per day</span><strong>{worked ? formatDuration(summary.totalWorkingMinutes / worked) : '--'}</strong></div>
       </div>
       <Notice kind="error">{error}</Notice>
       <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Working time</th><th>Status</th></tr></thead><tbody>
-        {loading ? <tr><td colSpan={5}>Loading…</td></tr> : rows.length ? rows.map(record => <tr key={record.date}>
-          <td data-label="Date"><strong>{formatDate(record.date)}</strong></td>
-          <td data-label="Punch in">{formatTime(record.punchIn?.timestamp)}</td>
-          <td data-label="Punch out">{formatTime(record.punchOut?.timestamp)}</td>
-          <td data-label="Working time">{record.totalWorkingMinutes ? formatDuration(record.totalWorkingMinutes) : '--'}</td>
-          <td data-label="Status"><span className="tag">{(record.status || '--').replace('_', ' ')}</span></td>
-        </tr>) : <tr><td colSpan={5}>No attendance records for {month === 'ALL' ? 'any month' : formatMonth(month)}.</td></tr>}
+        {loading ? <tr><td colSpan={5}>Loading…</td></tr> : rows.length ? rows.map((row: any) => <tr key={row.date} className={row.status === 'ABSENT' ? 'row-absent' : ['HOLIDAY', 'WEEKLY_OFF'].includes(row.status) ? 'row-off' : ''}>
+          <td data-label="Date"><strong>{formatDate(row.date)}</strong></td>
+          <td data-label="Punch in">{formatTime(row.punchIn?.timestamp)}</td>
+          <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}</td>
+          <td data-label="Working time">{row.totalWorkingMinutes ? formatDuration(row.totalWorkingMinutes) : '--'}</td>
+          <td data-label="Status"><span className={`tag ${TONE[row.status] ?? ''}`}>{row.date === today && row.punchIn && !row.punchOut ? 'Working' : LABEL[row.status] ?? row.status}</span></td>
+        </tr>) : <tr><td colSpan={5}>{filter ? 'No days match this filter.' : `No attendance days for ${formatMonth(month)}.`}</td></tr>}
       </tbody></table></div>
     </div>
   </Shell>;

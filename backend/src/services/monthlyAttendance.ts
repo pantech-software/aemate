@@ -87,6 +87,8 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
       const attendance = employeeAttendance.get(date);
       const holiday = input.holidays.find(item => item.status === 'ACTIVE' && between(date, item.startDate, item.endDate) && holidayApplies(item, employee));
       const leave = employeeLeaves.find(item => overlaps(date, item));
+      // Today is not over: with no punch yet it is not an absence.
+      if (date === today && !attendance && !holiday && !leave && !weekend(date)) continue;
       let status = attendance?.status;
       const punchInMinutes = punchMinutes(attendance?.punchIn);
       // Today's open punch is a working day in progress, not missing data.

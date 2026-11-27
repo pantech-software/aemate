@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { DatePicker } from '../DatePicker';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
 import { api, type Session } from '../session';
 import { businessDate, formatDate } from '../dates';
@@ -68,8 +69,8 @@ export default function AdminLeave({ session }: { session: Session }) {
         <label className="span-all">Employee<SearchSelect label="Employee" value={form.employeeId} onChange={employeeId => setForm({ ...form, employeeId })} placeholder="Select employee" searchPlaceholder="Search name or ID" options={employeeOptions(employees)} required /></label>
         <label>Leave type<SearchSelect label="Leave type" value={form.leaveType} onChange={leaveType => setForm({ ...form, leaveType })} options={LEAVE_TYPES.map(([value, label]) => ({ value, label }))} /></label>
         <label>Status<SearchSelect label="Status" value={form.status} onChange={status => setForm({ ...form, status })} options={[{ value: 'APPROVED', label: 'Approved' }, { value: 'PENDING', label: 'Pending' }]} /></label>
-        <label>From<input type="date" value={form.startDate} onChange={event => setForm({ ...form, startDate: event.target.value, endDate: form.endDate < event.target.value ? event.target.value : form.endDate })} required /></label>
-        <label>To<input type="date" value={form.endDate} min={form.startDate} onChange={event => setForm({ ...form, endDate: event.target.value })} required /></label>
+        <label>From<DatePicker label="From" value={form.startDate} onChange={value => setForm({ ...form, startDate: value, endDate: !form.endDate || form.endDate < value ? value : form.endDate })} required /></label>
+        <label>To<DatePicker label="To" value={form.endDate} min={form.startDate} rangeStart={form.startDate} onChange={value => setForm({ ...form, endDate: value })} required /></label>
         <label className="span-all">Reason<input value={form.reason} onChange={event => setForm({ ...form, reason: event.target.value })} placeholder="Optional" /></label>
         <Notice kind="error">{error}</Notice>
         <div className="form-actions span-all"><button type="button" onClick={() => setCreating(false)}>Cancel</button><button className="primary" type="submit" disabled={busyAction === 'create'}>{busyAction === 'create' ? 'Saving…' : 'Save leave'}</button></div>

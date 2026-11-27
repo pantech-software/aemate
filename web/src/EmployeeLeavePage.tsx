@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { DatePicker } from './DatePicker';
 import { SearchSelect } from './SearchSelect';
 import { api, type Session } from './session';
 import { businessDate, formatDate } from './dates';
@@ -42,8 +43,8 @@ export default function EmployeeLeavePage({ session }: { session: Session; onLog
       <h2>Request leave</h2>
       <form className="form-grid" onSubmit={submitRequest}>
         <label>Leave type<SearchSelect label="Leave type" value={form.leaveType} onChange={leaveType => setForm({ ...form, leaveType })} options={LEAVE_TYPES.map(([value, label]) => ({ value, label }))} /></label>
-        <label>From<input type="date" value={form.startDate} onChange={event => setForm({ ...form, startDate: event.target.value, endDate: form.endDate < event.target.value ? event.target.value : form.endDate })} required /></label>
-        <label>To<input type="date" value={form.endDate} min={form.startDate} onChange={event => setForm({ ...form, endDate: event.target.value })} required /></label>
+        <label>From<DatePicker label="From" value={form.startDate} onChange={value => setForm({ ...form, startDate: value, endDate: !form.endDate || form.endDate < value ? value : form.endDate })} required /></label>
+        <label>To<DatePicker label="To" value={form.endDate} min={form.startDate} rangeStart={form.startDate} onChange={value => setForm({ ...form, endDate: value })} required /></label>
         <label className="span-all">Reason<textarea value={form.reason} onChange={event => setForm({ ...form, reason: event.target.value })} maxLength={500} rows={3} placeholder="Optional" /></label>
         <div className="form-actions span-all"><button className="primary" type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit request'}</button></div>
       </form>
