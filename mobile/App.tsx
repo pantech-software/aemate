@@ -1,13 +1,113 @@
-import React, { useState } from 'react';
-import { Alert, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+// AE Global Attendance — native shell.
+//
+// The mobile app renders the same web application employees and admins use in
+// the browser, so every feature and fix ships to both at once and the two can
+// never drift apart. The native layer adds what a browser tab cannot:
+// location permission handling, the Android back button, an offline screen,
+// and saving/sharing downloaded files (salary slips, CSV exports).
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, BackHandler, Linking, Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
-import * as SecureStore from 'expo-secure-store';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 
-// Android emulator reaches the host machine through 10.0.2.2; production uses EXPO_PUBLIC_API_URL.
-const API = (process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:5000/api').replace(/\/$/, '');
-export default function App(){ const [employeeId,setEmployeeId]=useState('AE121'); const [loggedIn,setLoggedIn]=useState(false); const [status,setStatus]=useState('Ready'); const [today,setToday]=useState<any>();
- async function login(){const r=await fetch(`${API}/auth/employee/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({loginId:employeeId.toUpperCase()})});const b=await r.json();if(!r.ok)return Alert.alert('Login failed',b.error);await SecureStore.setItemAsync('ae-access-token',b.accessToken);setLoggedIn(true)}
- async function punch(type:'PUNCH_IN'|'PUNCH_OUT'){setStatus('Getting your location…');const p=await Location.requestForegroundPermissionsAsync();if(!p.granted)return setStatus('Location permission is required.');const cached=await Location.getLastKnownPositionAsync({maxAge:30000,requiredAccuracy:100});const loc=cached??await Location.getCurrentPositionAsync({accuracy:Location.Accuracy.Balanced});setStatus('Camera/liveness verification required before submit.');Alert.alert('Camera verification', 'Connect your configured biometric provider to complete this production flow.');void type;void loc}
- if(!loggedIn)return <SafeAreaView style={s.page}><Text style={s.logo}>AE GLOBAL</Text><Text style={s.title}>Employee sign in</Text><Text style={s.label}>Employee ID</Text><Pressable style={s.input} onPress={()=>setEmployeeId(employeeId==='AE121'?'AE100':'AE121')}><Text>{employeeId}</Text></Pressable><Pressable style={s.primary} onPress={login}><Text style={s.primaryText}>Continue with Employee ID</Text></Pressable><Text style={s.hint}>No employee password is required. Attendance still requires provider-backed camera, liveness and GPS verification.</Text></SafeAreaView>;
- return <SafeAreaView style={s.page}><View style={s.row}><View><Text style={s.eyebrow}>TODAY</Text><Text style={s.title}>Your attendance</Text><Text style={s.hint}>{employeeId}</Text></View><Text style={s.badge}>{today?.punchOut?'COMPLETED':today?.punchIn?'WORKING':'READY'}</Text></View><View style={s.card}><Text style={s.label}>Punch in</Text><Text style={s.time}>{today?.punchIn?'Verified':'--'}</Text><Text style={s.label}>Punch out</Text><Text style={s.time}>{today?.punchOut?'Verified':'--'}</Text></View><Pressable style={[s.primary, today?.punchIn&&s.disabled]} disabled={!!today?.punchIn} onPress={()=>punch('PUNCH_IN')}><Text style={s.primaryText}>Punch in</Text></Pressable><Pressable style={[s.secondary, !today?.punchIn&&s.disabled]} disabled={!today?.punchIn} onPress={()=>punch('PUNCH_OUT')}><Text>Punch out</Text></Pressable><Text style={s.hint}>{status}</Text></SafeAreaView> }
-const s=StyleSheet.create({page:{flex:1,backgroundColor:'#f5f7fb',padding:24,gap:16},logo:{color:'#2468db',fontWeight:'900',letterSpacing:2},title:{fontSize:30,fontWeight:'800',color:'#132238'},label:{fontSize:13,fontWeight:'700',color:'#65738a'},input:{backgroundColor:'#fff',padding:15,borderRadius:10},primary:{backgroundColor:'#2468db',padding:15,borderRadius:10,alignItems:'center'},primaryText:{color:'#fff',fontWeight:'800'},secondary:{backgroundColor:'#fff',padding:15,borderRadius:10,alignItems:'center'},hint:{color:'#65738a',fontSize:13},row:{flexDirection:'row',justifyContent:'space-between',alignItems:'flex-start'},eyebrow:{color:'#2468db',fontWeight:'800',fontSize:12,letterSpacing:2},badge:{backgroundColor:'#e9f2ff',color:'#2468db',padding:8,borderRadius:99,fontWeight:'800'},card:{backgroundColor:'#fff',borderRadius:16,padding:20,gap:6},time:{fontSize:24,fontWeight:'800',marginBottom:10},disabled:{opacity:.45}});
+const WEB_URL = (process.env.EXPO_PUBLIC_WEB_URL ?? '').replace(/\/$/, '');
+const WEB_ORIGIN = (() => { try { return new URL(WEB_URL).origin; } catch { return ''; } })();
+
+type DownloadMessage = { type: 'download'; filename: string; mimeType: string; base64: string };
+const MAX_DOWNLOAD_BASE64 = 20 * 1024 * 1024; // ~15 MB file
+const sameOrigin = (url: string) => { try { return new URL(url).origin === WEB_ORIGIN; } catch { return false; } };
+
+export default function App() {
+  const webView = useRef<WebView>(null);
+  const [canGoBack, setCanGoBack] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [locationDenied, setLocationDenied] = useState(false);
+
+  // Ask for location up front so the web app's GPS request is not silently refused by the OS.
+  useEffect(() => {
+    void Location.requestForegroundPermissionsAsync().then(result => setLocationDenied(!result.granted)).catch(() => setLocationDenied(true));
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (canGoBack) { webView.current?.goBack(); return true; }
+      return false;
+    });
+    return () => subscription.remove();
+  }, [canGoBack]);
+
+  const onMessage = useCallback(async (event: WebViewMessageEvent) => {
+    // Only the app's own pages may ask the phone to save files.
+    if (!sameOrigin(event.nativeEvent.url)) return;
+    let message: DownloadMessage;
+    try { message = JSON.parse(event.nativeEvent.data); } catch { return; }
+    if (message?.type !== 'download' || typeof message.base64 !== 'string' || !message.base64 || message.base64.length > MAX_DOWNLOAD_BASE64) return;
+    const safeName = String(message.filename || 'download').replace(/[^\w.\-]+/g, '_');
+    const path = `${FileSystem.cacheDirectory}${safeName}`;
+    await FileSystem.writeAsStringAsync(path, message.base64, { encoding: FileSystem.EncodingType.Base64 });
+    if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(path, { mimeType: message.mimeType, dialogTitle: safeName });
+  }, []);
+
+  // Keep navigation inside the app's own site; open anything else in the system browser.
+  const onShouldStartLoad = useCallback((request: WebViewNavigation) => {
+    if (!WEB_ORIGIN || sameOrigin(request.url) || request.url.startsWith('about:') || request.url.startsWith('blob:')) return true;
+    if (!/^(https?|mailto|tel):/i.test(request.url)) return false;
+    void Linking.openURL(request.url);
+    return false;
+  }, []);
+
+  if (!WEB_URL) {
+    return <SafeAreaView style={styles.center}><Text style={styles.title}>App not configured</Text><Text style={styles.body}>Set EXPO_PUBLIC_WEB_URL to the AE Global Attendance web address and rebuild the app.</Text></SafeAreaView>;
+  }
+
+  return <SafeAreaView style={styles.page}>
+    <StatusBar style="dark" />
+    {locationDenied && <Pressable style={styles.banner} onPress={() => void Linking.openSettings()}>
+      <Text style={styles.bannerText}>Location access is off. Attendance needs your location — tap to open Settings.</Text>
+    </Pressable>}
+    {failed ? <View style={styles.center}>
+      <Text style={styles.title}>You're offline</Text>
+      <Text style={styles.body}>AE Global Attendance could not be reached. Check your internet connection and try again.</Text>
+      <Pressable style={styles.button} onPress={() => { setFailed(false); setLoading(true); webView.current?.reload(); }}><Text style={styles.buttonText}>Try again</Text></Pressable>
+    </View> : null}
+    <WebView
+      ref={webView}
+      style={failed ? styles.hidden : styles.page}
+      source={{ uri: WEB_URL }}
+      originWhitelist={__DEV__ ? ['https://*', 'http://*', 'about:*', 'blob:*'] : ['https://*', 'about:*', 'blob:*']}
+      onShouldStartLoadWithRequest={onShouldStartLoad}
+      geolocationEnabled
+      javaScriptEnabled
+      domStorageEnabled
+      pullToRefreshEnabled
+      allowsBackForwardNavigationGestures
+      setSupportMultipleWindows={false}
+      applicationNameForUserAgent="AEGlobalAttendanceApp/1.0"
+      onMessage={event => void onMessage(event)}
+      onNavigationStateChange={state => setCanGoBack(state.canGoBack)}
+      onLoadStart={() => setLoading(true)}
+      onLoadEnd={() => setLoading(false)}
+      onError={() => { setFailed(true); setLoading(false); }}
+      onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }}
+    />
+    {loading && !failed && <View style={styles.loading} pointerEvents="none"><ActivityIndicator size="large" color="#2468db" /></View>}
+  </SafeAreaView>;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: '#f4f6fa' },
+  hidden: { flex: 0, height: 0, opacity: 0 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 12, backgroundColor: '#f4f6fa' },
+  title: { fontSize: 22, fontWeight: '800', color: '#132238', textAlign: 'center' },
+  body: { fontSize: 15, color: '#5b6b82', textAlign: 'center', lineHeight: 22 },
+  button: { marginTop: 8, backgroundColor: '#2468db', paddingVertical: 14, paddingHorizontal: 28, borderRadius: 12 },
+  buttonText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  banner: { backgroundColor: '#fff4dd', paddingVertical: 10, paddingHorizontal: 16 },
+  bannerText: { color: '#7a4b00', fontSize: 13, fontWeight: '600' },
+  loading: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }
+});

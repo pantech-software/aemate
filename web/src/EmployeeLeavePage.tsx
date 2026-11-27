@@ -1,41 +1,67 @@
-import { useEffect, useState } from 'react';
-import { authorizedFetch } from './session';
+import React, { useEffect, useState } from 'react';
+import { SearchSelect } from './SearchSelect';
+import { api, type Session } from './session';
+import { businessDate, formatDate } from './dates';
+import { Notice, PageHeader, Shell } from './Shell';
 
-type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string };
 type LeaveForm = { leaveType: string; startDate: string; endDate: string; reason: string };
+const LEAVE_TYPES = [['CASUAL', 'Casual'], ['SICK', 'Sick'], ['EARNED', 'Earned'], ['UNPAID', 'Unpaid'], ['OTHER', 'Other']];
+const statusTone: Record<string, string> = { APPROVED: 'tag-good', REJECTED: 'tag-bad', PENDING: 'tag-warn' };
 
-export default function EmployeeLeavePage({ session, onLogout }: { session: Session; onLogout: () => void }) {
+export default function EmployeeLeavePage({ session }: { session: Session; onLogout?: () => void }) {
   const [leaves, setLeaves] = useState<any[]>([]);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [form, setForm] = useState<LeaveForm>({ leaveType: 'CASUAL', startDate: new Date().toISOString().slice(0, 10), endDate: new Date().toISOString().slice(0, 10), reason: '' });
+  const [form, setForm] = useState<LeaveForm>({ leaveType: 'CASUAL', startDate: businessDate(), endDate: businessDate(), reason: '' });
 
-  const loadLeaves = async () => {
-    const response = await authorizedFetch('/employee/leaves');
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || 'Unable to load leave records');
-    setLeaves(body);
-  };
-
-  useEffect(() => {
-    let active = true;
-    loadLeaves().catch(cause => { if (active) setError((cause as Error).message); }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [session.accessToken]);
+  const loadLeaves = async () => setLeaves(await api('/employee/leaves', {}, session));
+  useEffect(() => { loadLeaves().catch(cause => setError((cause as Error).message)).finally(() => setLoading(false)); }, []);
 
   const submitRequest = async (event: React.FormEvent) => {
-    event.preventDefault(); setError(''); setMessage(''); setSubmitting(true);
+    event.preventDefault(); setError(''); setMessage('');
+    if (form.endDate < form.startDate) return setError('The end date must be on or after the start date.');
+    setSubmitting(true);
     try {
-      const response = await authorizedFetch('/employee/leaves', { method: 'POST', body: JSON.stringify(form) });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || 'Unable to submit leave request');
-      setMessage('Leave request submitted. It is waiting for admin approval.');
+      await api('/employee/leaves', { method: 'POST', body: JSON.stringify(form) }, session);
+      setMessage('Leave request submitted. You will see the decision here once your admin reviews it.');
       setForm(current => ({ ...current, reason: '' }));
       await loadLeaves();
     } catch (cause) { setError((cause as Error).message); } finally { setSubmitting(false); }
   };
+  const cancel = async (leave: any) => {
+    if (!window.confirm(`Cancel your leave request for ${formatDate(leave.startDate, { weekday: false })}?`)) return;
+    setError(''); setMessage('');
+    try { await api(`/employee/leaves/${leave._id}`, { method: 'DELETE' }, session); setMessage('Leave request cancelled.'); await loadLeaves(); } catch (cause) { setError((cause as Error).message); }
+  };
 
-  return <div className="app"><header><span className="brand">AE GLOBAL <span>ATTENDANCE</span></span><div className="top"><button onClick={() => { window.location.hash = 'dashboard'; }}>Back</button><span>My leave</span><button onClick={onLogout}>Sign out</button></div></header><nav><a href="#dashboard">Dashboard</a><a href="#employee-history">Attendance history</a><a href="#employee-leaves">My leave</a></nav><main className="content"><section className="hero"><div><p className="eyebrow">MY LEAVE</p><h1>Leave requests</h1><p className="muted">Submit your request and track admin approval here.</p></div><span className="pill">EMPLOYEE</span></section><div className="card"><h2>Request leave</h2><form className="employee-form" onSubmit={submitRequest}><label>Leave type<select value={form.leaveType} onChange={event => setForm({ ...form, leaveType: event.target.value })}><option value="CASUAL">Casual</option><option value="SICK">Sick</option><option value="EARNED">Earned</option><option value="UNPAID">Unpaid</option><option value="OTHER">Other</option></select></label><label>From date<input type="date" value={form.startDate} onChange={event => setForm({ ...form, startDate: event.target.value })} required /></label><label>To date<input type="date" value={form.endDate} onChange={event => setForm({ ...form, endDate: event.target.value })} required /></label><label>Reason<textarea value={form.reason} onChange={event => setForm({ ...form, reason: event.target.value })} maxLength={500} rows={3} placeholder="Optional reason" /></label><button className="primary" type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit request'}</button></form>{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}</div><div className="card attendance-history-page"><h2>My request history</h2>{loading ? <p className="muted">Loading leave records…</p> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Leave type</th><th>Dates</th><th>Days</th><th>Status</th><th>Reason</th></tr></thead><tbody>{leaves.length ? leaves.map(leave => <tr key={leave._id}><td>{leave.leaveType}</td><td>{leave.startDate} to {leave.endDate}</td><td>{leave.days}</td><td>{leave.status}</td><td>{leave.reason || '--'}</td></tr>) : <tr><td colSpan={5}>No leave records found.</td></tr>}</tbody></table></div>}</div></main></div>;
+  return <Shell title="My leave" session={session}>
+    <PageHeader eyebrow="MY LEAVE" title="Leave requests" subtitle="Request leave and track your admin's decision." />
+    <div className="card">
+      <h2>Request leave</h2>
+      <form className="form-grid" onSubmit={submitRequest}>
+        <label>Leave type<SearchSelect label="Leave type" value={form.leaveType} onChange={leaveType => setForm({ ...form, leaveType })} options={LEAVE_TYPES.map(([value, label]) => ({ value, label }))} /></label>
+        <label>From<input type="date" value={form.startDate} onChange={event => setForm({ ...form, startDate: event.target.value, endDate: form.endDate < event.target.value ? event.target.value : form.endDate })} required /></label>
+        <label>To<input type="date" value={form.endDate} min={form.startDate} onChange={event => setForm({ ...form, endDate: event.target.value })} required /></label>
+        <label className="span-all">Reason<textarea value={form.reason} onChange={event => setForm({ ...form, reason: event.target.value })} maxLength={500} rows={3} placeholder="Optional" /></label>
+        <div className="form-actions span-all"><button className="primary" type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit request'}</button></div>
+      </form>
+      <Notice kind="success" onClose={() => setMessage('')}>{message}</Notice>
+      <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
+    </div>
+    <div className="card">
+      <h2>My requests</h2>
+      <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Type</th><th>Dates</th><th>Days</th><th>Status</th><th>Reason</th><th /></tr></thead><tbody>
+        {loading ? <tr><td colSpan={6}>Loading…</td></tr> : leaves.length ? leaves.map(leave => <tr key={leave._id}>
+          <td data-label="Type">{leave.leaveType}</td>
+          <td data-label="Dates">{formatDate(leave.startDate, { weekday: false })}{leave.endDate !== leave.startDate ? ` – ${formatDate(leave.endDate, { weekday: false })}` : ''}</td>
+          <td data-label="Days">{leave.days}</td>
+          <td data-label="Status"><span className={`tag ${statusTone[leave.status] ?? ''}`}>{leave.status}</span></td>
+          <td data-label="Reason">{leave.reason || '--'}</td>
+          <td data-label="">{leave.status === 'PENDING' && <button className="small" onClick={() => void cancel(leave)}>Cancel</button>}</td>
+        </tr>) : <tr><td colSpan={6}>No leave requests yet.</td></tr>}
+      </tbody></table></div>
+    </div>
+  </Shell>;
 }

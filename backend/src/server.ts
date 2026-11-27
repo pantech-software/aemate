@@ -1,21 +1,38 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
+import { ZodError } from 'zod';
 import { connectDatabase } from './db.js';
 import { env } from './config/env.js';
-import { Office, User } from './models.js';
+import { Announcement, Holiday, Office, User } from './models.js';
 import { hashPassword } from './security.js';
 import crypto from 'node:crypto';
 import routes from './routes.js';
 import { mountRateLimiters } from './rateLimits.js';
+import { pinoHttp } from 'pino-http';
+
+// Older builds created a compound index on two array fields, which MongoDB rejects
+// on every insert ("cannot index parallel arrays"). Remove it if it is still there.
+async function dropParallelArrayIndexes() {
+  for (const model of [Holiday, Announcement]) {
+    try { await model.collection.dropIndex('officeIds_1_departments_1'); console.log(`Removed invalid index from ${model.collection.collectionName}`); }
+    catch (error: any) { if (error?.codeName !== 'IndexNotFound' && error?.code !== 27 && error?.codeName !== 'NamespaceNotFound' && error?.code !== 26) console.warn('Could not check indexes:', error?.message); }
+  }
+}
 
 async function ensureSingleAdmin() {
   const admin = await User.findOne({ role: 'ADMIN' });
   if (!admin) {
-    await User.create({ loginId: env.ADMIN_LOGIN_ID, passwordHash: await hashPassword(env.ADMIN_PASSWORD ?? crypto.randomUUID()), role: 'ADMIN', status: 'ACTIVE', mustChangePassword: false });
+    const configured = env.ADMIN_PASSWORD;
+    // In production, never create an admin nobody can sign in to.
+    if (!configured && env.NODE_ENV === 'production') throw new Error('No admin account exists. Set ADMIN_PASSWORD for the first start so the admin can sign in.');
+    await User.create({ loginId: env.ADMIN_LOGIN_ID, passwordHash: await hashPassword(configured ?? crypto.randomUUID()), role: 'ADMIN', status: 'ACTIVE', mustChangePassword: false });
+    if (!configured) console.warn('Admin account created with a random password because ADMIN_PASSWORD is not set. Set ADMIN_PASSWORD and recreate the admin, or reset it in the database.');
   } else if (admin.loginId !== env.ADMIN_LOGIN_ID) {
     throw new Error('Admin invariant violated: configured admin login does not match the existing admin account');
   }
+  if (env.NODE_ENV === 'production' && env.ADMIN_PASSWORD && env.ADMIN_PASSWORD === env.ADMIN_LOGIN_ID) console.warn('WARNING: ADMIN_PASSWORD equals the admin login ID. Change the admin password from the app and remove ADMIN_PASSWORD from the server settings.');
   const extraAdmins = await User.countDocuments({ role: 'ADMIN' });
   if (extraAdmins > 1) throw new Error('Admin invariant violated: more than one admin account exists');
 }
@@ -26,7 +43,7 @@ async function ensureEmployeePasswords() {
     const initialPassword = user.employeeId || user.loginId;
     await User.updateOne({ _id: user._id }, { passwordHash: await hashPassword(initialPassword), mustChangePassword: true, passwordVersion: 2 });
   }
-  if (legacyUsers.length) console.log(`Migrated ${legacyUsers.length} employee login(s). Initial password is the employee ID; change it after signing in.`);
+  if (legacyUsers.length) console.log(`Migrated ${legacyUsers.length} employee login(s). Initial password is the employee ID.`);
 }
 
 async function ensureDefaultOffice() {
@@ -55,26 +72,47 @@ app.disable('x-powered-by');
 // without trusting arbitrary forwarded headers from a direct client.
 app.set('trust proxy', env.TRUST_PROXY_HOPS);
 app.use(helmet());
+// Request IDs and access logs (no bodies, passwords or tokens are logged).
+app.use((req, res, next) => { const id = String(req.headers['x-request-id'] || crypto.randomUUID()).slice(0, 64); (req as any).id = id; res.setHeader('x-request-id', id); next(); });
+if (env.NODE_ENV !== 'test') app.use(pinoHttp({
+  genReqId: req => (req as any).id,
+  autoLogging: { ignore: req => req.url === '/health' },
+  redact: ['req.headers.authorization', 'req.headers.cookie'],
+  serializers: { req: req => ({ id: req.id, method: req.method, url: req.url }), res: res => ({ statusCode: res.statusCode }) }
+}));
 const allowedOrigins = env.WEB_ORIGIN.split(',').map(origin => origin.trim()).filter(Boolean);
 const isVercelAppOrigin = (origin: string) => /^https:\/\/aemate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
 const isLocalNetworkOrigin = (origin: string) => env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(?::\d+)?$/i.test(origin);
-app.use(cors({ origin: (requestOrigin, callback) => { if (!requestOrigin || allowedOrigins.includes(requestOrigin) || isVercelAppOrigin(requestOrigin) || isLocalNetworkOrigin(requestOrigin)) return callback(null, true); return callback(new Error('Origin not allowed by WEB_ORIGIN')); }, credentials: true }));
+app.use(cors({ origin: (requestOrigin, callback) => { if (!requestOrigin || allowedOrigins.includes(requestOrigin) || isVercelAppOrigin(requestOrigin) || isLocalNetworkOrigin(requestOrigin)) return callback(null, true); return callback(Object.assign(new Error('Origin not allowed'), { status: 403 })); }, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
+
 // Separate buckets for sign-in (failed attempts only), token refresh, password
 // change and general API traffic. See rateLimits.ts for limits and keying.
 mountRateLimiters(app);
-app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'ae-global-api' }));
+app.get('/health', (_req, res) => {
+  const database = mongoose.connection.readyState === 1 ? 'up' : 'down';
+  res.status(database === 'up' ? 200 : 503).json({ status: database === 'up' ? 'ok' : 'degraded', service: 'ae-global-api', database });
+});
 app.use('/api', routes);
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((error: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  const requestId = crypto.randomUUID();
-  const status = Number(error?.status) || (error?.code === 11000 ? 409 : 500);
-  console.error('[API_ERROR]', JSON.stringify({ requestId, method: req.method, path: req.originalUrl, status, code: error?.code, message: error?.message, details: error?.details, stack: error?.stack }));
+  const requestId = (req as any).id || crypto.randomUUID();
+  let status = Number(error?.status) || 500;
+  let message: string = error?.message || 'Internal server error';
+  let details = error?.details;
+  if (error instanceof ZodError) { status = 400; message = 'Some of the information provided is invalid.'; details = error.flatten(); }
+  else if (error?.name === 'CastError') { status = 400; message = 'Invalid identifier.'; }
+  else if (error?.name === 'ValidationError') { status = 400; message = Object.values(error.errors ?? {}).map((item: any) => item?.message).filter(Boolean).join(' ') || 'Some of the information provided is invalid.'; }
+  else if (error?.code === 11000) { status = 409; message = 'A record with these details already exists.'; }
+  else if (error?.type === 'entity.parse.failed') { status = 400; message = 'Request body is not valid JSON.'; }
+  else if (error?.type === 'entity.too.large') { status = 413; message = 'Request is too large.'; }
+  if (status >= 500) console.error('[API_ERROR]', JSON.stringify({ requestId, method: req.method, path: req.originalUrl, status, code: error?.code, message: error?.message, stack: error?.stack }));
   res.setHeader('x-request-id', requestId);
-  res.status(status).json({ error: status === 500 ? 'Internal server error' : (error.code ?? error.message), ...(error.details ? { details: error.details } : {}), requestId });
+  res.status(status).json({ error: status >= 500 ? 'Internal server error' : message, ...(error?.code && typeof error.code === 'string' ? { code: error.code } : {}), ...(details && status < 500 ? { details } : {}), requestId });
 });
 
 if (process.env.NODE_ENV !== 'test') {
-  connectDatabase().then(ensureSingleAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
+  connectDatabase().then(dropParallelArrayIndexes).then(ensureSingleAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
     const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}`));
     server.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EADDRINUSE') {
@@ -84,6 +122,13 @@ if (process.env.NODE_ENV !== 'test') {
       }
       process.exit(1);
     });
+    const shutdown = (signal: string) => {
+      console.log(`${signal} received, shutting down gracefully`);
+      server.close(() => { void mongoose.disconnect().finally(() => process.exit(0)); });
+      setTimeout(() => process.exit(1), 10_000).unref();
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
   }).catch((error) => { console.error(error); process.exit(1); });
 }
 export default app;

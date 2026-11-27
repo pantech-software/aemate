@@ -1,29 +1,56 @@
 # AE Global Attendance
 
-Production-oriented attendance platform foundation for AE Global.
+Attendance, leave, EOD reporting and payroll for AE Global. One web app (React PWA) is used in the browser, installed to the home screen, and wrapped by the Android/iOS app, so all three always have the same features.
 
-## Current implementation
-
-- Technical architecture and Mermaid data-flow diagrams: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
-- Backend REST foundation with security headers, rate limiting, environment validation, MongoDB models, single-admin bootstrap, employee-ID login, RBAC, employee/office/shift endpoints, geofence verification, audit logs, immutable attendance events, and fail-closed face/liveness adapter.
-- Biometric verification is implemented as a private Python service using InsightFace/ArcFace-compatible embeddings plus MiniFASNetV2-SE anti-spoofing. Attendance remains fail-closed until the service health check and model validation succeed.
+| Part | Folder | Hosting |
+| --- | --- | --- |
+| API (Express + MongoDB) | `backend/` | Render (or `docker compose`) |
+| Web app / PWA | `web/` | Vercel |
+| Mobile app (Expo WebView shell) | `mobile/` | EAS Build |
 
 ## Local development
 
-1. Copy `.env.example` to `backend/.env` and replace all secrets.
-2. Start MongoDB.
-3. Run `npm.cmd install`.
-4. Run `npm.cmd run build`.
-5. Run `npm.cmd --workspace backend run dev`.
+1. Copy `.env.example` to `backend/.env` and fill in real values (JWT secrets: 32+ random characters each, different).
+2. Start MongoDB, then `npm install` in the repo root.
+3. `npm run dev:backend` and `npm run dev:web` (web: http://localhost:5173).
+4. Tests: `npm test --workspace backend` and `npm test --workspace web`.
 
-## Production administrator roles
+## Deploying
 
-- `ADMIN` retains the existing management features.
-- `SUPER_ADMIN` inherits admin access and can make audited attendance date/time corrections. Corrections preserve before/after values in the audit log and recalculate working minutes. Any generated, approved, or published payroll in an affected period is reopened as `GENERATED` and marked for review so stale salary slips are not exposed.
-- The `SUPER_ADMIN` account is stored in MongoDB. Its password is stored only as an Argon2 hash and is not read from environment variables or source control.
+**API (Render or any Node 22 host)** — build `npm install && npm run build` in `backend/`, start `npm start`. Required settings:
 
-For local biometric development, install Docker Desktop and run `docker compose up --build mongodb biometric api`. Set `FACE_PROVIDER=OPEN_SOURCE_AI`, `FACE_API_URL=http://biometric:8000`, a random `FACE_API_KEY`, and a random `BIOMETRIC_ENCRYPTION_KEY` in the API environment. The biometric image downloads and installs the pinned open-source model artifacts during its build; it is never exposed through a host port.
+- `NODE_ENV=production`, `MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`
+- `WEB_ORIGIN` — the web app address(es), comma-separated (e.g. `https://attendance.example.com`)
+- `ADMIN_LOGIN_ID`, and `ADMIN_PASSWORD` for the **first** start only (the server refuses to create an admin without it). After the first sign-in, change the password in the app and remove `ADMIN_PASSWORD`.
+- `TRUST_PROXY_HOPS=1` behind Render/a load balancer; `0` when the API is exposed directly (the compose file sets 0).
+- Optional: `APP_TIMEZONE` (default `Asia/Kolkata`), `OFFICE_DEFAULT_*`.
 
-The employee flow is `/employee/face/register/direct` for registration, followed by `/attendance/punch-in` and `/attendance/punch-out`. Each request contains a camera image captured by the browser; the server ignores any client verification flags and performs face count, quality, liveness, embedding, similarity, geofence, and attendance authorization checks itself.
+`GET /health` returns 200 only when the database is connected. Every response carries an `x-request-id`, which also appears in the server logs.
 
-Both employee and admin login now use an ID only. Admin login ID is `vospl2098`. This is intentionally less secure than password-based authentication and should not be exposed publicly without an additional SSO, network restriction, or strong biometric/provider gate.
+**Docker** — `docker compose up -d --build` runs MongoDB (not exposed to the host, with a health check) and the API on port 5000.
+
+**Web (Vercel)** — project root `web/`, build `npm run build`, output `dist`, env `VITE_API_URL=https://<api-host>/api`. `web/vercel.json` adds security headers; **if the API address changes, update `connect-src` in that file's Content-Security-Policy.**
+
+**Mobile (EAS)** — set `EXPO_PUBLIC_WEB_URL` in `mobile/eas.json`, then `eas build -p android --profile production`. Bump `version` / `android.versionCode` in `mobile/app.json` for every store release.
+
+**Backups** — use MongoDB Atlas scheduled backups (or `mongodump` on a schedule for self-hosted MongoDB) and test a restore before go-live.
+
+## How attendance and payroll work
+
+- **Punching** is checked on the server against the office location: within the office radius, and with a GPS accuracy at or below the office limit (phones and laptops have separate limits, set on the Office location page). Writes are conditional, so a double tap cannot create two punches.
+- **Status** comes from the punch-in time (IST): after 10:10 late, after 10:30 half day, after 12:00 absent. Three late marks in a month cost half a day, four cost a full day.
+- **Corrections** (super admin) are audited with before/after values. A status chosen by the super admin overrides the automatic one; "Automatic" keeps the time-based rule. Corrections and approved-leave changes send any generated/approved/published payroll for that month back to "Needs approval".
+- **Payroll** = monthly gross ÷ calendar days × (calendar days − LOP days) − deductions. Days before the joining date or after the leaving date (set when an employee is disabled) are LOP. Payroll can only be generated once a month has finished.
+- **Employee IDs** that still have history (attendance, leave, EOD, payroll) cannot be given to a new person; disable employees who leave instead of deleting them.
+- Dates follow `APP_TIMEZONE` everywhere (attendance days, EOD dates, payroll months, CSV exports).
+
+## Accounts and sessions
+
+- A new employee's password is their Employee ID; they can change it from Change password (minimum 8 characters, not the login ID).
+- Changing or resetting a password, or disabling an account, signs it out on every device immediately.
+- Rate limits count failed sign-ins per account and per network, and API traffic per user, so an office sharing one Wi-Fi IP is not locked out.
+
+## Limits to be aware of
+
+- GPS readings come from the employee's device; location-only attendance cannot fully stop a determined person from faking their location. Laptops have no GPS chip, so their location comes from Wi-Fi.
+- Face/liveness verification is not active (the `biometric/` service is not deployed and its API routes have been removed).

@@ -32,24 +32,10 @@ const schema = z.object({
   OFFICE_DEFAULT_RADIUS_METERS: z.coerce.number().positive().default(100),
   MAX_GPS_ACCURACY_METERS: z.coerce.number().positive().default(100),
   WEB_ORIGIN: z.string().default('http://localhost:5173'),
-  FACE_PROVIDER: z.enum(['disabled', 'OPEN_SOURCE_AI']).default('disabled'),
-  FACE_API_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
-  FACE_API_KEY: z.preprocess((value) => value === '' ? undefined : value, z.string().min(32).optional()),
-  BIOMETRIC_ENCRYPTION_KEY: z.preprocess((value) => value === '' ? undefined : value, z.string().min(32).optional()),
-  FACE_MODEL_PATH: z.string().min(1).optional(),
-  LIVENESS_MODEL_PATH: z.string().min(1).optional(),
-  FACE_MODEL_VERSION: z.string().min(1).default('unset'),
-  LIVENESS_MODEL_VERSION: z.string().min(1).default('unset'),
-  FACE_MATCH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.72),
-  LIVENESS_THRESHOLD: z.coerce.number().min(0).max(1).default(0.8),
-  FACE_MAX_CAPTURE_FRAMES: z.coerce.number().int().min(1).max(10).default(5)
+  // IANA timezone used for attendance dates, EOD dates and payroll months.
+  APP_TIMEZONE: z.string().default('Asia/Kolkata').refine(value => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, { message: 'APP_TIMEZONE must be a valid IANA timezone' })
 });
 
 export const env = schema.superRefine((value, ctx) => {
   if (value.JWT_ACCESS_SECRET === value.JWT_REFRESH_SECRET) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['JWT_REFRESH_SECRET'], message: 'JWT secrets must be different' });
-  if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.FACE_MODEL_PATH) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['FACE_MODEL_PATH'], message: 'FACE_MODEL_PATH is required for open-source face verification' });
-  if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.LIVENESS_MODEL_PATH) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['LIVENESS_MODEL_PATH'], message: 'LIVENESS_MODEL_PATH is required for open-source liveness verification' });
-  if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.FACE_API_URL) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['FACE_API_URL'], message: 'FACE_API_URL is required for open-source face verification' });
-  if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.FACE_API_KEY) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['FACE_API_KEY'], message: 'FACE_API_KEY is required for internal biometric service authentication' });
-  if (value.FACE_PROVIDER === 'OPEN_SOURCE_AI' && !value.BIOMETRIC_ENCRYPTION_KEY) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['BIOMETRIC_ENCRYPTION_KEY'], message: 'BIOMETRIC_ENCRYPTION_KEY is required to encrypt embeddings' });
 }).parse(process.env);

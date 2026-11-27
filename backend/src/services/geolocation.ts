@@ -13,13 +13,14 @@ export function haversineDistanceMeters(a: { latitude: number; longitude: number
   if (!Number.isFinite(distance)) throw new Error('Unable to calculate distance');
   return distance;
 }
-export function verifyGeofence(point: {latitude:number; longitude:number; accuracy:number}, office: {latitude:number; longitude:number; radiusMeters:number}, maxAccuracy: number) {
+export function verifyGeofence(point: {latitude:number; longitude:number; accuracy:number}, office: {latitude:number; longitude:number; radiusMeters:number}, maxAccuracy: number, maxBoundaryAllowance = Number.POSITIVE_INFINITY) {
   if (!validCoordinate(point.latitude, -90, 90) || !validCoordinate(point.longitude, -180, 180) || !Number.isFinite(point.accuracy) || point.accuracy <= 0 || !validCoordinate(office.latitude, -90, 90) || !validCoordinate(office.longitude, -180, 180) || !Number.isFinite(office.radiusMeters) || office.radiusMeters <= 0 || !Number.isFinite(maxAccuracy) || maxAccuracy <= 0) throw new Error('Invalid geolocation data');
   const distanceFromOffice = haversineDistanceMeters(point, office);
   const accuracyVerified = point.accuracy <= maxAccuracy;
   // GPS coordinates describe an uncertainty circle, not an exact point. Near
   // the boundary, include that uncertainty so a phone reading 25m away with
   // +/-40m accuracy is not incorrectly rejected by a 20m office radius.
-  const locationVerified = accuracyVerified && distanceFromOffice <= office.radiusMeters + point.accuracy;
+  // The allowance can be capped so a very rough reading (e.g. a laptop) cannot stretch the radius too far.
+  const locationVerified = accuracyVerified && distanceFromOffice <= office.radiusMeters + Math.min(point.accuracy, maxBoundaryAllowance);
   return { distanceFromOffice, accuracyVerified, locationVerified };
 }

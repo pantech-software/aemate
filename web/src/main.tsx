@@ -1,21 +1,31 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import { api, getSession, sessionIdentity, subscribeToSession, updateSession, type Session } from './session';
+import { Shell, useCurrentPage } from './Shell';
+import { isInsideMobileApp } from './download';
+import Login from './pages/Login';
+import ChangePasswordPage from './pages/ChangePassword';
+import EmployeeDashboard from './pages/EmployeeDashboard';
+import EmployeeHistory from './pages/EmployeeHistory';
+import AdminDashboard from './pages/AdminDashboard';
+import AdminEmployees from './pages/AdminEmployees';
+import AdminAttendance from './pages/AdminAttendance';
+import AdminLeave from './pages/AdminLeave';
+import AdminOffice from './pages/AdminOffice';
+import AdminReports from './pages/AdminReports';
+import AdminAudit from './pages/AdminAudit';
 import EmployeeLeavePage from './EmployeeLeavePage';
-import { AdminAnnouncementPage, AdminHolidayPage, EmployeeAnnouncementPage, EmployeeHolidayPage } from './HolidayAnnouncementPages';
-import PayrollPage from './PayrollPages';
 import EodReportsPage from './EodReportsPage';
-import { api, authorizedFetch, clearSession, getSession, sessionIdentity, storeSession, subscribeToSession, updateSession, type Session } from './session';
-import { createPollGate } from './polling';
+import PayrollPage from './PayrollPages';
+import { AdminAnnouncementPage, AdminHolidayPage, EmployeeAnnouncementPage, EmployeeHolidayPage } from './HolidayAnnouncementPages';
 
-export { api };
+// Re-exported for pages that still import these from './main'.
+export { api, Shell };
 export type { Session };
-const normalizeEmployeeId = (value: string) => value.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toUpperCase();
 
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
-
-// Capture this as soon as the module loads. Chrome may dispatch the event before
-// React effects run, especially after a refresh.
+// Captured as soon as the module loads: Chrome may fire it before React effects run.
 let deferredInstallPrompt: InstallPromptEvent | null = null;
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeinstallprompt', event => {
@@ -24,309 +34,130 @@ if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('ae-install-prompt-available'));
   });
 }
+const INSTALL_SNOOZE_KEY = 'ae-install-snoozed-until';
+const INSTALL_SNOOZE_MS = 24 * 60 * 60 * 1000; // ask again the next day after "Not now"
+
+type Platform = 'ios' | 'android' | 'desktop';
+const detectPlatform = (): Platform => {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'ios';
+  return /Android/i.test(ua) ? 'android' : 'desktop';
+};
+const isInstalled = () => window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true || isInsideMobileApp();
+const INSTRUCTIONS: Record<Platform, string> = {
+  ios: 'In Safari, tap the Share button, then “Add to Home Screen”.',
+  android: 'Tap the ⋮ menu in Chrome, then “Install app” or “Add to Home screen”.',
+  desktop: 'Click the install icon at the right end of the address bar, or open the browser menu and choose “Install AE Global Attendance”.'
+};
 
 function InstallPrompt() {
-  const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
+  const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(() => deferredInstallPrompt);
   const [visible, setVisible] = useState(false);
-  const [showInstructions, setShowInstructions] = useState(false);
+  const [showSteps, setShowSteps] = useState(false);
+  const platform = useState(detectPlatform)[0];
   useEffect(() => {
-    if (window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone) return;
-    const syncPrompt = () => { if (deferredInstallPrompt) { setInstallEvent(deferredInstallPrompt); setVisible(true); } };
+    if (isInstalled()) return;
+    let snoozedUntil = 0;
+    try { snoozedUntil = Number(localStorage.getItem(INSTALL_SNOOZE_KEY)) || 0; } catch { /* ignore */ }
+    if (Date.now() < snoozedUntil) return;
+    const sync = () => { if (deferredInstallPrompt) { setInstallEvent(deferredInstallPrompt); setVisible(true); } };
     const onInstalled = () => { deferredInstallPrompt = null; setInstallEvent(null); setVisible(false); };
-    syncPrompt();
-    const fallbackTimer = window.setTimeout(() => {
-      if (/Android/i.test(navigator.userAgent) && !deferredInstallPrompt) setVisible(true);
-    }, 1500);
-    window.addEventListener('ae-install-prompt-available', syncPrompt);
+    sync();
+    // Show the banner even when the browser has not offered one-tap install (iPhone, or before Chrome is ready).
+    const fallback = window.setTimeout(() => setVisible(true), 1500);
+    window.addEventListener('ae-install-prompt-available', sync);
     window.addEventListener('appinstalled', onInstalled);
-    return () => {
-      window.clearTimeout(fallbackTimer);
-      window.removeEventListener('ae-install-prompt-available', syncPrompt);
-      window.removeEventListener('appinstalled', onInstalled);
-    };
+    return () => { window.clearTimeout(fallback); window.removeEventListener('ae-install-prompt-available', sync); window.removeEventListener('appinstalled', onInstalled); };
   }, []);
+  useEffect(() => { document.body.classList.toggle('has-install-prompt', visible); return () => document.body.classList.remove('has-install-prompt'); }, [visible]);
   if (!visible) return null;
+  const snooze = () => { setVisible(false); try { localStorage.setItem(INSTALL_SNOOZE_KEY, String(Date.now() + INSTALL_SNOOZE_MS)); } catch { /* ignore */ } };
   const install = async () => {
-    if (!installEvent) { setShowInstructions(true); return; }
+    if (!installEvent) { setShowSteps(true); return; }
     await installEvent.prompt();
     const choice = await installEvent.userChoice;
     deferredInstallPrompt = null;
     setInstallEvent(null);
-    if (choice.outcome === 'accepted') setVisible(false);
-    else setShowInstructions(true);
+    if (choice.outcome === 'accepted') setVisible(false); else setShowSteps(true);
   };
-  return <div className="install-prompt" role="dialog" aria-label="Install AE Global Attendance"><div><strong>Install AE Global Attendance</strong><span>{showInstructions ? 'Chrome menu ⋮ → Add to Home screen' : 'Use it like an Android app.'}</span></div><button className="primary" onClick={() => void install()}>{showInstructions ? 'How to install' : 'Install'}</button><button className="install-close" aria-label="Dismiss" onClick={() => setVisible(false)}>×</button></div>;
-}
-type Point = { latitude: number; longitude: number; accuracy: number };
-type AdminPage = 'dashboard' | 'employees' | 'attendance' | 'reports' | 'audit' | 'eod-reports' | 'office' | 'leaves' | 'holidays' | 'announcements' | 'payroll' | 'employee-history' | 'employee-leaves' | 'employee-holidays' | 'employee-announcements' | 'salary-slips' | 'change-password';
-
-export function Shell({ title, session, onLogout, onNavigate, children }: { title: string; session: Session; onLogout: () => void; onNavigate?: (page: AdminPage) => void; children: React.ReactNode }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const link = (page: AdminPage, label: string) => <a href={`#${page}`} onClick={event => { event.preventDefault(); window.location.hash = page; if (onNavigate) onNavigate(page); }}>{label}</a>;
-  const isAdmin = session.role === 'ADMIN' || session.role === 'SUPER_ADMIN';
-  return <div className="app"><header><span className="brand">AE GLOBAL <span>ATTENDANCE</span></span><div className="top"><span>{title}</span><button className="menu-toggle" aria-expanded={menuOpen} aria-controls="primary-navigation" onClick={() => setMenuOpen(open => !open)}>Menu</button><button onClick={onLogout}>Sign out</button></div></header><nav id="primary-navigation" className={menuOpen ? 'open' : ''} onClick={() => setMenuOpen(false)}>{link('dashboard', 'Dashboard')}{isAdmin ? <>{link('employees', 'Employees')}{link('payroll', 'Payroll')}{link('attendance', 'Attendance')}{link('eod-reports', 'EOD Reports')}{link('leaves', 'Leave')}{link('holidays', 'Holidays')}{link('announcements', 'Announcements')}{link('reports', 'Reports')}{link('office', 'Office location')}{session.role === 'SUPER_ADMIN' && link('audit', 'Audit logs')}{link('change-password', 'Change password')}</> : <>{link('employee-history', 'Attendance history')}{link('eod-reports', 'EOD Reports')}{link('salary-slips', 'My salary slips')}{link('employee-leaves', 'My leave')}{link('employee-holidays', 'Holidays')}{link('employee-announcements', 'Announcements')}{link('change-password', 'Change password')}</>}</nav><main className="content">{children}</main></div>;
-}
-
-function Login({ onLogin }: { onLogin: (session: Session) => void }) {
-  const [employee, setEmployee] = useState(true); const [loginId, setLoginId] = useState(''); const [password, setPassword] = useState(''); const [showPassword, setShowPassword] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const submit = async (event: React.FormEvent) => { event.preventDefault(); if (busy) return; setBusy(true); setError(''); try { const normalizedId = employee ? normalizeEmployeeId(loginId) : loginId.trim().toLowerCase(); const result = await api(employee ? '/auth/employee/login' : '/auth/admin/login', { method: 'POST', body: JSON.stringify({ loginId: normalizedId, password }) }); const session = { accessToken: result.accessToken, refreshToken: result.refreshToken, role: employee ? 'EMPLOYEE' : result.role, employeeId: employee ? normalizedId : undefined, mustChangePassword: result.mustChangePassword } as Session; storeSession(session); onLogin(session); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
-  return <div className="auth"><form className="card" onSubmit={submit}><p className="eyebrow">AE GLOBAL ATTENDANCE</p><h1>Sign in</h1><div className="switch"><button type="button" className={employee ? 'active' : ''} onClick={() => { setEmployee(true); setPassword(''); setShowPassword(false); setError(''); }}>Employee</button><button type="button" className={!employee ? 'active' : ''} onClick={() => { setEmployee(false); setShowPassword(false); setError(''); }}>Admin</button></div><label>{employee ? 'Employee ID' : 'Admin ID or email'}<input value={loginId} onChange={e => setLoginId(e.target.value)} placeholder={employee ? 'AE100' : 'Admin ID or email'} autoCapitalize={employee ? 'characters' : 'none'} required /></label><label>Password<span className="password-input"><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} autoComplete={employee ? 'current-password' : 'current-password'} required /><button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(visible => !visible)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.75"/>{showPassword && <path d="M4 4l16 16"/>}</svg></button></span></label>{employee && <p className="muted">New employee accounts use the Employee ID as the initial password.</p>}{error && <p className="error">{error}</p>}<button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Continue'}</button></form></div>;
+  return <div className="install-prompt" role="dialog" aria-label="Install AE Global Attendance">
+    <img src="/icon.svg" alt="" width={40} height={40} />
+    <div>
+      <strong>Install AE Global Attendance</strong>
+      <span>{showSteps ? INSTRUCTIONS[platform] : 'Open it from your home screen like an app — faster punching, no browser bars.'}</span>
+    </div>
+    {!showSteps && <button className="primary small" onClick={() => void install()}>{installEvent ? 'Install' : 'How to install'}</button>}
+    <button className="install-close" aria-label="Not now" onClick={snooze}>×</button>
+  </div>;
 }
 
-function getLocation(): Promise<Point> {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error('This browser does not support location.'));
-    navigator.geolocation.getCurrentPosition(
-      position => {
-        const { latitude, longitude, accuracy } = position.coords;
-        if (![latitude, longitude, accuracy].every(Number.isFinite) || accuracy <= 0) return reject(new Error('The phone returned an invalid GPS reading. Please try again.'));
-        resolve({ latitude, longitude, accuracy });
-      },
-      error => reject(new Error(error.code === error.PERMISSION_DENIED ? 'Location permission is required. Allow location access and try again.' : error.message || 'Unable to read your current location.')),
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 }
-    );
-  });
+function NotFound({ session }: { session: Session }) {
+  return <Shell title="Not found" session={session}><div className="card"><h2>Page not found</h2><p className="muted">This page does not exist or you do not have access to it.</p><a className="link" href="#dashboard">Go to dashboard →</a></div></Shell>;
 }
 
-function EmployeeHome({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  const [me, setMe] = useState<any>(); const [today, setToday] = useState<any>(); const [location, setLocation] = useState<any>(); const [message, setMessage] = useState('');
-  const load = async () => { const [employee, attendance] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session)]); setMe(employee); setToday(attendance); };
-  useEffect(() => { void load().catch(e => setMessage(e.message)); }, []);
-  const checkLocation = async () => { try { const point = await getLocation(); setLocation(await api('/employee/location/check', { method: 'POST', body: JSON.stringify(point) }, session)); } catch (e) { setMessage((e as Error).message); } };
-  const punch = async (type: 'PUNCH_IN' | 'PUNCH_OUT') => { setMessage('Face and liveness verification is unavailable until the validated open-source model files are installed on the server.'); await checkLocation(); };
-  return <Shell title="My attendance" session={session} onLogout={onLogout}><section className="hero"><div><p className="eyebrow">GOOD MORNING</p><h1>{me?.name || 'Employee'}</h1><p className="muted">{me?.employeeId} · {me?.department || 'Team'}</p></div><span className="pill">{today?.punchOut ? 'COMPLETED' : today?.punchIn ? 'WORKING' : 'NOT PUNCHED'}</span></section><section className="grid"><div className="card stat"><span>Today's punch in</span><strong>{today?.punchIn ? new Date(today.punchIn.timestamp).toLocaleTimeString() : '--'}</strong></div><div className="card stat"><span>Today's punch out</span><strong>{today?.punchOut ? new Date(today.punchOut.timestamp).toLocaleTimeString() : '--'}</strong></div><div className="card stat"><span>Face status</span><strong>{me?.faceVerificationStatus || 'NOT_REGISTERED'}</strong></div></section><div className="card location"><div className="table-head"><h2>Location verification</h2><button onClick={() => void checkLocation()}>Check again</button></div><p className="muted">{location?.officeName || 'No location check yet'}</p><div className="location-grid"><div><span>Distance from office</span><strong>{location ? `${Math.round(location.distanceFromOffice)} m` : '--'}</strong></div><div><span>Allowed radius</span><strong>{location ? `${location.allowedRadiusMeters} m` : '--'}</strong></div><div><span>GPS accuracy</span><strong>{location ? `${Math.round(location.accuracy)} m` : '--'}</strong></div><div><span>Status</span><strong className={location?.locationVerified ? 'good' : 'bad'}>{location ? (location.locationVerified ? 'INSIDE OFFICE' : 'OUTSIDE / INACCURATE') : 'CHECKING'}</strong></div></div></div><div className="card action"><h2>Verify attendance</h2><p className="muted">Attendance requires server-side open-source face matching and anti-spoof verification. No client-side flag can authorize a punch.</p><div className="actions"><button className="primary" disabled={!!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_IN')}>PUNCH IN</button><button disabled={!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_OUT')}>PUNCH OUT</button></div>{message && <p className="notice">{message}</p>}</div></Shell>;
+function AdminWorkspace({ session }: { session: Session }) {
+  const page = useCurrentPage();
+  const legacy = { session, onLogout: () => undefined, onNavigate: (next: string) => { window.location.hash = next; }, api, Shell };
+  switch (page) {
+    case 'dashboard': return <AdminDashboard session={session} />;
+    case 'attendance': return <AdminAttendance session={session} />;
+    case 'employees': return <AdminEmployees session={session} />;
+    case 'leaves': return <AdminLeave session={session} />;
+    case 'eod-reports': return <EodReportsPage {...legacy} />;
+    case 'payroll': return <PayrollPage {...legacy} />;
+    case 'holidays': return <AdminHolidayPage {...legacy} />;
+    case 'announcements': return <AdminAnnouncementPage {...legacy} />;
+    case 'reports': return <AdminReports session={session} />;
+    case 'office': return <AdminOffice session={session} />;
+    case 'audit': return session.role === 'SUPER_ADMIN' ? <AdminAudit session={session} /> : <NotFound session={session} />;
+    case 'change-password': return <ChangePasswordPage session={session} />;
+    default: return <NotFound session={session} />;
+  }
 }
 
-function AdminAttendanceSummary({ dashboard }: { dashboard: any }) { const present = dashboard?.presentEmployees ?? []; const absent = dashboard?.absentEmployees ?? []; const list = (rows: any[], empty: string) => rows.length ? rows.map(row => <tr key={row.employeeId}><td>{row.employeeId}</td><td>{row.name}</td><td>{row.department || '--'}</td><td>{row.attendance?.punchIn?.timestamp ? new Date(row.attendance.punchIn.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--'}</td></tr>) : <tr><td colSpan={4}>{empty}</td></tr>; return <div className="card"><div className="table-head"><h2>Today’s attendance</h2><button onClick={() => { window.location.hash = 'attendance'; }}>Open attendance</button></div><div className="grid"><div><h3>Present ({present.length})</h3><div style={{ overflowX: 'auto' }}><table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Punch in</th></tr></thead><tbody>{list(present, 'No employees present yet.')}</tbody></table></div></div><div><h3>Absent / not punched ({absent.length})</h3><div style={{ overflowX: 'auto' }}><table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Punch in</th></tr></thead><tbody>{list(absent, 'Everyone has punched in.')}</tbody></table></div></div></div></div>; }
-function AdminHome({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [status, setStatus] = useState<any>(); const [dashboard, setDashboard] = useState<any>(); const [error, setError] = useState(''); useEffect(() => { void api('/admin/dashboard', {}, session).then(setDashboard).catch(e => setError(e.message)); void api('/admin/face/status', {}, session).then(setStatus).catch(e => setError(e.message)); }, []); return <Shell title="Admin dashboard" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">AE GLOBAL ATTENDANCE</p><h1>Operations overview</h1><p className="muted">Manage employees, attendance, reports, and audit records.</p></div><span className="pill">ADMIN</span></section><div className="grid"><div className="card stat"><span>Active employees</span><strong>{dashboard?.totalEmployees ?? '--'}</strong></div><div className="card stat"><span>Present today</span><strong>{dashboard?.present ?? '--'}</strong></div><div className="card stat"><span>Not yet punched</span><strong>{dashboard?.notYetPunched ?? '--'}</strong></div></div><AdminAttendanceSummary dashboard={dashboard} /><div className="card"><div className="table-head"><h2>EOD reports overview</h2><button onClick={() => onNavigate('eod-reports')}>Open reports</button></div><div className="location-grid"><div><span>Submitted today</span><strong>{dashboard?.eod?.reportsToday ?? '--'}</strong></div><div><span>Employees submitted</span><strong>{dashboard?.eod?.employeesSubmittedToday ?? '--'}</strong></div><div><span>Employees missing</span><strong>{dashboard?.eod?.employeesMissingToday ?? '--'}</strong></div><div><span>Submitted this month</span><strong>{dashboard?.eod?.reportsThisMonth ?? '--'}</strong></div></div>{error && <p className="error">{error}</p>}</div></Shell>; }
-
-function AdminEmployees({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [employees, setEmployees] = useState<any[]>([]); const [form, setForm] = useState({ employeeId: '', name: '', email: '', department: '', designation: '' }); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const load = async () => setEmployees(await api('/admin/employees', {}, session)); useEffect(() => { void load().catch(e => setError(e.message)); }, []); const submit = async (event: React.FormEvent) => { event.preventDefault(); setMessage(''); setError(''); try { await api('/admin/employees', { method: 'POST', body: JSON.stringify({ ...form, employeeId: form.employeeId.trim().toUpperCase() }) }, session); setForm({ employeeId: '', name: '', email: '', department: '', designation: '' }); setMessage('Employee created successfully.'); await load(); } catch (e) { setError((e as Error).message); } }; return <Shell title="Employees" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">ADMINISTRATION</p><h1>Employees</h1><p className="muted">Create and manage employee accounts.</p></div><span className="pill">ADMIN</span></section><div className="card"><h2>Create employee</h2><form className="employee-form" onSubmit={submit}><label>Employee ID<input value={form.employeeId} onChange={e => setForm({ ...form, employeeId: e.target.value })} placeholder="AE100" required /></label><label>Name<input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></label><label>Email<input type="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} /></label><label>Department<input value={form.department} onChange={e => setForm({ ...form, department: e.target.value })} /></label><label>Designation<input value={form.designation} onChange={e => setForm({ ...form, designation: e.target.value })} /></label><button className="primary" type="submit">Create employee</button></form>{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}</div><div className="card"><h2>Employee list</h2><table><thead><tr><th>ID</th><th>Name</th><th>Department</th><th>Status</th><th>Face</th></tr></thead><tbody>{employees.map(employee => <tr key={employee.employeeId}><td>{employee.employeeId}</td><td>{employee.name}</td><td>{employee.department || '--'}</td><td>{employee.status}</td><td>{employee.faceVerificationStatus}</td></tr>)}</tbody></table></div></Shell>; }
-
-function AdminEmployeesV2({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [employees, setEmployees] = useState<any[]>([]); const [editing, setEditing] = useState<any>(null); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const load = async () => setEmployees(await api('/admin/employees', {}, session)); useEffect(() => { void load().catch(e => setError(e.message)); }, []); const save = async (employee: any) => { setMessage(''); setError(''); try { await api(`/admin/employees/${employee.originalEmployeeId || employee.employeeId}`, { method: 'PATCH', body: JSON.stringify({ employeeId: employee.employeeId.trim().toUpperCase(), name: employee.name, email: employee.email || '', department: employee.department || '', designation: employee.designation || '' }) }, session); setEditing(null); setMessage('Employee updated successfully. Previous records now use the new AE ID.'); await load(); } catch (e) { setError((e as Error).message); } }; const remove = async (employeeId: string) => { if (!window.confirm(`Delete employee ${employeeId}? Their biometric records will be deleted; attendance history will be preserved.`)) return; setMessage(''); setError(''); try { await api(`/admin/employees/${employeeId}`, { method: 'DELETE' }, session); setMessage('Employee deleted successfully.'); await load(); } catch (e) { setError((e as Error).message); } }; return <Shell title="Employees" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">ADMINISTRATION</p><h1>Employees</h1><p className="muted">Create, update, and delete employee accounts.</p></div><span className="pill">ADMIN</span></section><div className="card"><h2>Employee list</h2>{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}<table><thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Department</th><th>Status</th><th>Face</th><th>Actions</th></tr></thead><tbody>{employees.map(employee => editing?.originalEmployeeId === employee.employeeId ? <tr key={employee.employeeId}><td><input value={editing.employeeId} onChange={e => setEditing({ ...editing, employeeId: e.target.value })} /></td><td><input value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} /></td><td><input value={editing.email || ''} onChange={e => setEditing({ ...editing, email: e.target.value })} /></td><td><input value={editing.department || ''} onChange={e => setEditing({ ...editing, department: e.target.value })} /></td><td>{employee.status}</td><td>{employee.faceVerificationStatus}</td><td><button onClick={() => void save(editing)}>Save</button> <button onClick={() => setEditing(null)}>Cancel</button></td></tr> : <tr key={employee.employeeId}><td>{employee.employeeId}</td><td>{employee.name}</td><td>{employee.email || '--'}</td><td>{employee.department || '--'}</td><td>{employee.status}</td><td>{employee.faceVerificationStatus}</td><td><button onClick={() => setEditing({ ...employee, originalEmployeeId: employee.employeeId })}>Edit</button> <button onClick={() => void remove(employee.employeeId)}>Delete</button></td></tr>)}</tbody></table></div></Shell>; }
-
-function AdminAttendancePage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [date, setDate] = useState(new Date().toISOString().slice(0,10)); const [data, setData] = useState<any>(); const [error, setError] = useState(''); const load = async () => { setError(''); try { setData(await api(`/admin/attendance?date=${date}`, {}, session)); } catch (e) { setError((e as Error).message); } }; useEffect(() => { void load(); }, [date]); const format = (value: any) => value ? new Date(value).toLocaleString() : '--'; const location = (entry: any) => entry ? `${entry.locationName || 'Office location'} · ${Math.round(entry.distanceFromOffice ?? 0)} m · ±${Math.round(entry.accuracy ?? 0)} m · ${entry.locationVerified ? 'INSIDE' : 'OUTSIDE'}` : '--'; return <Shell title="Attendance" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">ATTENDANCE REPORT</p><h1>Daily employee attendance</h1><p className="muted">Punch times and verified office location for every active employee.</p></div><span className="pill">ADMIN</span></section><div className="card"><div className="table-head"><h2>Attendance by date</h2><label>Date<input type="date" value={date} onChange={e => setDate(e.target.value)} /></label></div>{error && <p className="error">{error}</p>}<div style={{ overflowX: 'auto' }}><table><thead><tr><th>Employee</th><th>Department</th><th>Punch in</th><th>Punch-in location</th><th>Punch out</th><th>Punch-out location</th><th>Status</th></tr></thead><tbody>{(data?.rows ?? []).map((row: any) => <tr key={row.employeeId}><td>{row.employeeId}<br />{row.name}</td><td>{row.department || '--'}</td><td>{format(row.attendance?.punchIn?.timestamp)}</td><td>{location(row.attendance?.punchIn)}</td><td>{format(row.attendance?.punchOut?.timestamp)}</td><td>{location(row.attendance?.punchOut)}</td><td>{row.attendance?.punchIn?.locationVerified && (!row.attendance?.punchOut || row.attendance?.punchOut?.locationVerified) ? 'LOCATION_VERIFIED' : row.attendance ? 'LOCATION_CHECK_FAILED' : 'NOT_PUNCHED'}</td></tr>)}</tbody></table></div></div></Shell>; }
-function AdminOfficePage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [form, setForm] = useState({ name: '201', locationLabel: '1st Floor', radiusMeters: 100, maxGpsAccuracyMeters: 100 }); const [point, setPoint] = useState<{ latitude: number; longitude: number; accuracy: number }>(); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const capture = () => { setMessage(''); setError(''); if (!navigator.geolocation) return setError('This browser does not support GPS.'); navigator.geolocation.getCurrentPosition(position => { setPoint({ latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy }); setMessage('Current location captured.'); }, reason => setError(reason.message), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); }; const save = async (event: React.FormEvent) => { event.preventDefault(); setMessage(''); setError(''); if (!point) return setError('Capture your current location first.'); try { await api('/admin/offices', { method: 'POST', body: JSON.stringify({ ...form, latitude: point.latitude, longitude: point.longitude, radiusMeters: Number(form.radiusMeters), maxGpsAccuracyMeters: Number(form.maxGpsAccuracyMeters), status: 'ACTIVE' }) }, session); setMessage(`Office saved: ${form.name}, ${form.locationLabel}. GPS accuracy ±${Math.round(point.accuracy)}m.`); } catch (e) { setError((e as Error).message); } }; return <Shell title="Office location" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">OFFICE SETUP</p><h1>Save office location</h1><p className="muted">Stand at the exact office point, capture GPS, and save it for attendance geofencing.</p></div><span className="pill">ADMIN</span></section><form className="card employee-form" onSubmit={save}><label>Office name<input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></label><label>Floor / location label<input value={form.locationLabel} onChange={e => setForm({ ...form, locationLabel: e.target.value })} required /></label><label>Allowed radius (meters)<input type="number" min="20" value={form.radiusMeters} onChange={e => setForm({ ...form, radiusMeters: Number(e.target.value) })} required /></label><label>Maximum GPS error (meters)<input type="number" min="1" value={form.maxGpsAccuracyMeters} onChange={e => setForm({ ...form, maxGpsAccuracyMeters: Number(e.target.value) })} required /></label><button type="button" onClick={capture}>Use my current location</button>{point && <p className="notice">Captured: {point.latitude.toFixed(6)}, {point.longitude.toFixed(6)} · ±{Math.round(point.accuracy)}m</p>}{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}<button className="primary" type="submit">Save office location</button></form></Shell>; }
-function AdminGenericDataPage({ page, session, onLogout, onNavigate }: { page: 'reports' | 'audit'; session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [data, setData] = useState<any>(); const [error, setError] = useState(''); const endpoint = page === 'audit' ? '/admin/audit-logs' : '/admin/employees'; useEffect(() => { void api(endpoint, {}, session).then(setData).catch(e => setError(e.message)); }, [endpoint]); const title = page === 'reports' ? 'Reports' : 'Audit logs'; return <Shell title={title} session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">AE GLOBAL ATTENDANCE</p><h1>{title}</h1><p className="muted">{page === 'audit' ? 'Review recorded administrative and attendance events.' : 'Review data from the secured backend.'}</p></div><span className="pill">ADMIN</span></section><div className="card">{error ? <p className="error">{error}</p> : <pre>{JSON.stringify(data ?? 'Loading…', null, 2)}</pre>}</div></Shell>; }
-function AdminDataPage({ page, session, onLogout, onNavigate }: { page: 'attendance' | 'reports'; session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { if (page === 'attendance') return <AdminMonthlyAttendancePage session={session} onLogout={onLogout} onNavigate={onNavigate} />; return <AdminGenericDataPage page={page} session={session} onLogout={onLogout} onNavigate={onNavigate} />; }
-
-function AdminMonthlyAttendancePage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) {
-  const currentMonth = new Date().toLocaleDateString('en-CA', { year: 'numeric', month: '2-digit' });
-  const [month, setMonth] = useState(currentMonth);
-  const [selectedDate, setSelectedDate] = useState('');
-  const [employeeId, setEmployeeId] = useState('ALL');
-  const [employeeSearch, setEmployeeSearch] = useState('');
-  const [employees, setEmployees] = useState<any[]>([]);
-  const [report, setReport] = useState<any>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [editing, setEditing] = useState<any>(null);
-  const load = async () => {
-    setLoading(true); setError('');
-    try { setReport(await api(`/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}${selectedDate ? `&date=${selectedDate}` : ''}`, {}, session)); }
-    catch (e) { setError((e as Error).message); setReport(undefined); }
-    finally { setLoading(false); }
-  };
-  useEffect(() => { void api('/admin/employees', {}, session).then(setEmployees).catch(e => setError(e.message)); }, []);
-  useEffect(() => { if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) void load(); }, [employeeId, month, selectedDate]);
-  const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
-  const hours = (minutes: number) => `${Math.floor((minutes || 0) / 60)}h ${(minutes || 0) % 60}m`;
-  const visibleRows = selectedDate ? (report?.rows ?? []).filter((row: any) => row.date === selectedDate) : (report?.rows ?? []);
-  const exportCsv = async () => {
-    try {
-      const response = await authorizedFetch(`/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}&format=csv`);
-      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Unable to export report');
-      const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `attendance-${month}-${employeeId.toLowerCase()}.csv`; link.click(); URL.revokeObjectURL(url);
-    } catch (e) { setError((e as Error).message); }
-  };
-  const localDateTimeValue = (value: any) => {
-    if (!value) return '';
-    const date = new Date(value);
-    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  };
-  const beginCorrection = (row: any) => setEditing({
-    originalDate: row.date,
-    date: row.date,
-    employeeId: row.employeeId,
-    employeeName: row.name,
-    punchInAt: localDateTimeValue(row.punchIn?.timestamp),
-    punchOutAt: localDateTimeValue(row.punchOut?.timestamp),
-    status: row.status || 'ABSENT'
-  });
-  const saveCorrection = async (event: React.FormEvent) => {
-    event.preventDefault(); setError(''); setMessage('');
-    try {
-      const result = await api(`/super-admin/attendance/${encodeURIComponent(editing.employeeId)}/${editing.originalDate}`, { method: 'PATCH', body: JSON.stringify({
-        date: editing.date,
-        punchInAt: editing.punchInAt ? new Date(editing.punchInAt).toISOString() : null,
-        punchOutAt: editing.punchOutAt ? new Date(editing.punchOutAt).toISOString() : null,
-        status: editing.status
-      }) }, session);
-      const reopened = result.reopenedPayrollPeriods?.length ? ` Payroll for ${result.reopenedPayrollPeriods.join(', ')} was reopened for review.` : '';
-      setEditing(null); setMessage(`Attendance corrected and recorded in the audit log.${reopened}`); await load();
-    } catch (e) { setError((e as Error).message); }
-  };
-  return <Shell title="Attendance" session={session} onLogout={onLogout} onNavigate={onNavigate}>
-    <section className="hero"><div><p className="eyebrow">ATTENDANCE REPORT</p><h1>Monthly attendance</h1><p className="muted">Review a complete month for one employee or the whole active team.</p></div><span className="pill">ADMIN</span></section>
-    <div className="card"><div className="employee-form">
-      <label>Employee<div style={{ position: 'relative' }}><input value={employeeSearch} placeholder="All employees — search ID or name" onChange={event => { const value = event.target.value; setEmployeeSearch(value); const match = employees.find(employee => employee.employeeId === value.trim().toUpperCase()); setEmployeeId(match?.employeeId || (value ? employeeId : 'ALL')); }} /><div style={{ position: 'absolute', zIndex: 2, left: 0, right: 0, background: '#fff', border: '1px solid #dbe1eb', borderRadius: 10, maxHeight: 180, overflowY: 'auto' }}>{employeeSearch && employees.filter(employee => `${employee.employeeId} ${employee.name}`.toLowerCase().includes(employeeSearch.toLowerCase())).slice(0, 8).map(employee => <button type="button" key={employee.employeeId} style={{ display: 'block', width: '100%', textAlign: 'left', border: 0, borderRadius: 0 }} onClick={() => { setEmployeeId(employee.employeeId); setEmployeeSearch(`${employee.employeeId} · ${employee.name}`); }}>{employee.employeeId} · {employee.name}</button>)}</div></div></label>
-      <label>Month<input type="month" value={month} onChange={event => { setMonth(event.target.value); if (selectedDate && !selectedDate.startsWith(`${event.target.value}-`)) setSelectedDate(''); }} /></label>
-      <label>Day<input type="date" value={selectedDate} min={`${month}-01`} max={`${month}-${new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate().toString().padStart(2, '0')}`} onChange={event => setSelectedDate(event.target.value)} /></label>
-    </div><div className="actions"><button onClick={() => { setEmployeeId('ALL'); setEmployeeSearch(''); }}>All Employees</button><button className="primary" onClick={() => void exportCsv()} disabled={loading || !report}>Export CSV / Excel</button></div></div>
-    {message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}{loading && <div className="card"><p className="muted">Loading monthly attendance…</p></div>}
-    {!loading && report && <>
-      <div className="card"><h2>{selectedDate ? `Attendance for ${selectedDate}` : 'Daily attendance details'}</h2><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Employee</th><th>Department</th><th>Punch-in / location</th><th>Punch-out / location</th><th>Total hours</th><th>Status</th>{session.role === 'SUPER_ADMIN' && <th>Correction</th>}</tr></thead><tbody>{visibleRows.length ? visibleRows.map((row: any) => <tr key={`${row.employeeId}-${row.date}`}><td>{row.date}<br />{row.day}</td><td>{row.employeeId}<br />{row.name}</td><td>{row.department || '--'}</td><td>{time(row.punchIn?.timestamp)}<br /><small>{row.punchIn?.locationName || '--'}{row.punchIn?.latitude != null ? ` (${Number(row.punchIn.latitude).toFixed(5)}, ${Number(row.punchIn.longitude).toFixed(5)})` : ''}</small></td><td>{time(row.punchOut?.timestamp)}<br /><small>{row.punchOut?.locationName || '--'}{row.punchOut?.latitude != null ? ` (${Number(row.punchOut.latitude).toFixed(5)}, ${Number(row.punchOut.longitude).toFixed(5)})` : ''}</small></td><td>{hours(row.totalWorkingMinutes)}</td><td>{row.status}</td>{session.role === 'SUPER_ADMIN' && <td><button type="button" onClick={() => beginCorrection(row)}>Edit date/time</button></td>}</tr>) : <tr><td colSpan={session.role === 'SUPER_ADMIN' ? 8 : 7}>{selectedDate ? 'No attendance details for this day.' : 'No attendance details for this month.'}</td></tr>}</tbody></table></div></div>
-      {editing && <div className="modal-backdrop"><form className="card payroll-modal" onSubmit={saveCorrection}><div className="table-head"><div><p className="eyebrow">SUPER ADMIN CORRECTION</p><h2>{editing.employeeId} · {editing.employeeName}</h2></div><button type="button" onClick={() => setEditing(null)} aria-label="Close correction form">×</button></div><p className="muted">This writes directly to attendance data and creates a permanent before/after audit record. If payroll was approved or published, it will be reopened for review automatically.</p><div className="employee-form"><label>Attendance date<input type="date" value={editing.date} max={new Date().toISOString().slice(0, 10)} onChange={event => setEditing({ ...editing, date: event.target.value })} required /></label><label>Punch in<input type="datetime-local" value={editing.punchInAt} onChange={event => setEditing({ ...editing, punchInAt: event.target.value })} /></label><label>Punch out<input type="datetime-local" value={editing.punchOutAt} onChange={event => setEditing({ ...editing, punchOutAt: event.target.value })} /></label><label>Status<select value={editing.status} onChange={event => setEditing({ ...editing, status: event.target.value })}><option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="LATE">Late</option><option value="EARLY_LEAVE">Early leave</option><option value="HALF_DAY">Half day</option><option value="ON_LEAVE">On leave</option><option value="INCOMPLETE">Incomplete</option></select></label></div><div className="actions"><button type="button" onClick={() => setEditing(null)}>Cancel</button><button className="primary" type="submit">Save audited correction</button></div></form></div>}
-    </>}
-  </Shell>;
+function EmployeeWorkspace({ session }: { session: Session }) {
+  const page = useCurrentPage();
+  const legacy = { session, onLogout: () => undefined, onNavigate: (next: string) => { window.location.hash = next; }, api, Shell };
+  switch (page) {
+    case 'dashboard': return <EmployeeDashboard session={session} />;
+    case 'employee-history': return <EmployeeHistory session={session} />;
+    case 'eod-reports': return <EodReportsPage {...legacy} employee />;
+    case 'employee-leaves': return <EmployeeLeavePage session={session} />;
+    case 'salary-slips': return <PayrollPage {...legacy} employee />;
+    case 'employee-holidays': return <EmployeeHolidayPage {...legacy} />;
+    case 'employee-announcements': return <EmployeeAnnouncementPage {...legacy} />;
+    case 'change-password': return <ChangePasswordPage session={session} />;
+    default: return <NotFound session={session} />;
+  }
 }
 
-function AdminLeavePage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [leaves, setLeaves] = useState<any[]>([]); const [search, setSearch] = useState(''); const [status, setStatus] = useState(''); const [busyAction, setBusyAction] = useState<string | null>(null); const [form, setForm] = useState({ employeeId: '', leaveType: 'CASUAL', startDate: new Date().toISOString().slice(0, 10), endDate: new Date().toISOString().slice(0, 10), reason: '', status: 'PENDING' }); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const load = async () => { const params = new URLSearchParams(); if (search.trim()) params.set('search', search.trim()); if (status) params.set('status', status); setLeaves(await api(`/admin/leaves?${params.toString()}`, {}, session)); }; useEffect(() => { void load().catch(e => setError(e.message)); }, [status]); const submit = async (event: React.FormEvent) => { event.preventDefault(); setMessage(''); setError(''); try { await api('/admin/leaves', { method: 'POST', body: JSON.stringify(form) }, session); setMessage('Leave record created.'); setForm({ ...form, employeeId: '', reason: '' }); await load(); } catch (e) { setError((e as Error).message); } }; const remove = async (leave: any) => { if (!window.confirm('Delete this leave record?')) return; const actionId = `${leave._id}:delete`; setBusyAction(actionId); setMessage(''); setError(''); try { await api(`/admin/leaves/${leave._id}`, { method: 'DELETE' }, session); setMessage('Leave record deleted.'); await load(); } catch (e) { setError((e as Error).message); } finally { setBusyAction(null); } }; const updateStatus = async (leave: any, nextStatus: 'APPROVED' | 'REJECTED') => { const actionId = `${leave._id}:${nextStatus}`; setBusyAction(actionId); setMessage(''); setError(''); try { await api(`/admin/leaves/${leave._id}`, { method: 'PATCH', body: JSON.stringify({ status: nextStatus }) }, session); setMessage(`Leave ${nextStatus === 'APPROVED' ? 'approved' : 'rejected'}.`); await load(); } catch (e) { setError((e as Error).message); } finally { setBusyAction(null); } }; return <Shell title="Leave" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">ADMINISTRATION</p><h1>Leave management</h1><p className="muted">Create, search, approve, and manage employee leave records.</p></div><span className="pill">ADMIN</span></section><div className="card"><h2>Assign leave</h2><form className="employee-form" onSubmit={submit}><label>Employee ID<input value={form.employeeId} onChange={e => setForm({ ...form, employeeId: e.target.value.toUpperCase() })} placeholder="AE100" required /></label><label>Leave type<select value={form.leaveType} onChange={e => setForm({ ...form, leaveType: e.target.value })}><option value="CASUAL">Casual</option><option value="SICK">Sick</option><option value="EARNED">Earned</option><option value="UNPAID">Unpaid</option><option value="OTHER">Other</option></select></label><label>From date<input type="date" value={form.startDate} onChange={e => setForm({ ...form, startDate: e.target.value })} required /></label><label>To date<input type="date" value={form.endDate} onChange={e => setForm({ ...form, endDate: e.target.value })} required /></label><label>Reason<input value={form.reason} onChange={e => setForm({ ...form, reason: e.target.value })} placeholder="Optional reason" /></label><button className="primary" type="submit">Add leave</button></form>{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}</div><div className="card"><div className="table-head"><h2>Employee leave list</h2><div className="actions"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search ID or name" /><select value={status} onChange={e => setStatus(e.target.value)}><option value="">All statuses</option><option value="PENDING">Pending</option><option value="APPROVED">Approved</option><option value="REJECTED">Rejected</option></select><button type="button" onClick={() => void load()} disabled={!!busyAction}>Search</button></div></div><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Employee</th><th>Leave type</th><th>Dates</th><th>Days</th><th>Status</th><th>Reason</th><th>Actions</th></tr></thead><tbody>{leaves.length ? leaves.map(leave => { const isBusy = (action: string) => busyAction === `${leave._id}:${action}`; return <tr key={leave._id}><td>{leave.employeeId}<br />{leave.employeeName}</td><td>{leave.leaveType}</td><td>{leave.startDate} to {leave.endDate}</td><td>{leave.days}</td><td>{leave.status}</td><td>{leave.reason || '--'}</td><td>{leave.status === 'PENDING' && <><button type="button" disabled={!!busyAction} onClick={() => void updateStatus(leave, 'APPROVED')}>{isBusy('APPROVED') ? 'Approving…' : 'Approve'}</button> <button type="button" disabled={!!busyAction} onClick={() => void updateStatus(leave, 'REJECTED')}>{isBusy('REJECTED') ? 'Rejecting…' : 'Reject'}</button>{' '}</>}<button type="button" disabled={!!busyAction} onClick={() => void remove(leave)}>{isBusy('delete') ? 'Deleting…' : 'Delete'}</button></td></tr>; }) : <tr><td colSpan={7}>No leave records found.</td></tr>}</tbody></table></div></div></Shell>; }
-function AdminOfficeCoordinatesPage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) {
-  const [office, setOffice] = useState<any>(); const [error, setError] = useState(''); const [message, setMessage] = useState('');
-  const load = async () => { try { const offices = await api('/admin/offices', {}, session); setOffice(offices.find((item: any) => item.status === 'ACTIVE') ?? offices[0]); } catch (e) { setError((e as Error).message); } };
-  useEffect(() => { void load(); }, []);
-  const captureAndSave = () => { setError(''); setMessage(''); if (!navigator.geolocation) return setError('GPS is not supported by this browser.'); navigator.geolocation.getCurrentPosition(async position => { try { const next = { name: office?.name || '201', locationLabel: office?.locationLabel || '1st Floor', latitude: position.coords.latitude, longitude: position.coords.longitude, radiusMeters: 20, maxGpsAccuracyMeters: 100, status: 'ACTIVE' }; const saved = await api('/admin/offices', { method: 'POST', body: JSON.stringify(next) }, session); setOffice(saved); setMessage(`Saved exact current location with 20m radius: ${saved.latitude.toFixed(6)}, ${saved.longitude.toFixed(6)}`); } catch (e) { setError((e as Error).message); } }, reason => setError(reason.message), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); };
-  return <Shell title="Office location" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">OFFICE SETUP</p><h1>Office GPS location</h1><p className="muted">Save the exact current location for 201, 1st Floor.</p></div><span className="pill">ADMIN</span></section><div className="card"><h2>{office?.name || '201'} · {office?.locationLabel || '1st Floor'}</h2><div className="location-grid"><div><span>Latitude</span><strong>{office ? Number(office.latitude).toFixed(6) : '--'}</strong></div><div><span>Longitude</span><strong>{office ? Number(office.longitude).toFixed(6) : '--'}</strong></div><div><span>Radius</span><strong>{office ? `${Math.max(Number(office.radiusMeters), 20)} m` : '--'}</strong></div><div><span>GPS accuracy</span><strong>{office ? `${office.maxGpsAccuracyMeters} m` : '--'}</strong></div></div><button className="primary" onClick={captureAndSave}>Use current location and save</button>{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}</div></Shell>;
+class AppErrorBoundary extends React.Component<React.PropsWithChildren, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error) { console.error('[WEB_RENDER_ERROR]', error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <div className="auth"><div className="card auth-card"><h1>Something went wrong</h1><p className="muted">The page could not be displayed. Reloading usually fixes this.</p><button className="primary block" onClick={() => window.location.reload()}>Reload</button></div></div>;
+  }
 }
-function AdminEmployeesWithCreate({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) {
-  const [employees, setEmployees] = useState<any[]>([]);
-  const [showCreate, setShowCreate] = useState(false);
-  const [editing, setEditing] = useState<any>(null);
-  const [passwordEmployee, setPasswordEmployee] = useState<any>(null);
-  const [temporaryPassword, setTemporaryPassword] = useState('');
-  const [confirmTemporaryPassword, setConfirmTemporaryPassword] = useState('');
-  const [form, setForm] = useState({ employeeId: '', name: '', email: '', department: '', designation: '' });
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
-  const load = async () => setEmployees(await api('/admin/employees', {}, session));
-  useEffect(() => { void load().catch(e => setError(e.message)); }, []);
-  const create = async (event: React.FormEvent) => { event.preventDefault(); setMessage(''); setError(''); try { const result = await api('/admin/employees', { method: 'POST', body: JSON.stringify({ ...form, employeeId: form.employeeId.trim().toUpperCase(), name: form.name.trim() }) }, session); setForm({ employeeId: '', name: '', email: '', department: '', designation: '' }); setShowCreate(false); setMessage(`Employee created. Initial password: ${result.initialPassword}`); await load(); } catch (e) { setError((e as Error).message); } };
-  const save = async (employee: any) => { setMessage(''); setError(''); try { await api(`/admin/employees/${employee.originalEmployeeId || employee.employeeId}`, { method: 'PATCH', body: JSON.stringify({ employeeId: employee.employeeId.trim().toUpperCase(), name: employee.name.trim(), email: employee.email || '', department: employee.department || '', designation: employee.designation || '' }) }, session); setEditing(null); setMessage('Employee updated successfully.'); await load(); } catch (e) { setError((e as Error).message); } };
-  const remove = async (employeeId: string) => { if (!window.confirm(`Delete employee ${employeeId}? Their biometric records will be deleted; attendance history will be preserved.`)) return; setMessage(''); setError(''); try { await api(`/admin/employees/${employeeId}`, { method: 'DELETE' }, session); setMessage('Employee deleted successfully.'); await load(); } catch (e) { setError((e as Error).message); } };
-  const changeEmployeePassword = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setMessage(''); setError('');
-    if (temporaryPassword.length < 6) return setError('Temporary password must be at least 6 characters.');
-    if (temporaryPassword !== confirmTemporaryPassword) return setError('Passwords do not match.');
-    try {
-      await api(`/admin/employees/${encodeURIComponent(passwordEmployee.employeeId)}/reset-password`, { method: 'POST', body: JSON.stringify({ newPassword: temporaryPassword }) }, session);
-      setMessage(`Password changed for ${passwordEmployee.employeeId}. They should change it after signing in.`);
-      setPasswordEmployee(null); setTemporaryPassword(''); setConfirmTemporaryPassword('');
-    } catch (e) { setError((e as Error).message); }
-  };
-  const closePasswordForm = () => { setPasswordEmployee(null); setTemporaryPassword(''); setConfirmTemporaryPassword(''); setError(''); };
-  return <Shell title="Employees" session={session} onLogout={onLogout} onNavigate={onNavigate}>
-    <section className="hero"><div><p className="eyebrow">ADMINISTRATION</p><h1>Employees</h1><p className="muted">Create, update, and manage employee accounts and passwords.</p></div><span className="pill">ADMIN</span></section>
-    <div className="card"><div className="table-head"><h2>Employee list</h2><button className="primary" onClick={() => { setError(''); setShowCreate(true); }}>Add employee</button></div>{message && <p className="notice">{message}</p>}{error && !passwordEmployee && <p className="error">{error}</p>}<div style={{ overflowX: 'auto' }}><table><thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Department</th><th>Status</th><th>Face</th><th>Actions</th></tr></thead><tbody>{employees.map(employee => editing?.originalEmployeeId === employee.employeeId ? <tr key={employee.employeeId}><td><input value={editing.employeeId} onChange={event => setEditing({ ...editing, employeeId: event.target.value })} /></td><td><input value={editing.name} onChange={event => setEditing({ ...editing, name: event.target.value })} /></td><td><input value={editing.email || ''} onChange={event => setEditing({ ...editing, email: event.target.value })} /></td><td><input value={editing.department || ''} onChange={event => setEditing({ ...editing, department: event.target.value })} /></td><td>{employee.status}</td><td>{employee.faceVerificationStatus}</td><td><button onClick={() => void save(editing)}>Save</button> <button onClick={() => setEditing(null)}>Cancel</button></td></tr> : <tr key={employee.employeeId}><td>{employee.employeeId}</td><td>{employee.name}</td><td>{employee.email || '--'}</td><td>{employee.department || '--'}</td><td>{employee.status}</td><td>{employee.faceVerificationStatus}</td><td><button onClick={() => setEditing({ ...employee, originalEmployeeId: employee.employeeId })}>Edit</button> <button onClick={() => { setError(''); setPasswordEmployee(employee); }}>Change password</button> <button onClick={() => void remove(employee.employeeId)}>Delete</button></td></tr>)}</tbody></table></div></div>
-    {showCreate && <div className="modal-backdrop"><form className="card payroll-modal" onSubmit={create}><div className="table-head"><div><p className="eyebrow">NEW EMPLOYEE</p><h2>Create employee account</h2></div><button type="button" onClick={() => setShowCreate(false)} aria-label="Close create employee form">×</button></div><p className="muted">The employee ID is also used as the initial password. The employee should change it after signing in.</p><div className="employee-form"><label>Employee ID<input value={form.employeeId} onChange={event => setForm({ ...form, employeeId: event.target.value })} placeholder="AE100" required /></label><label>Name<input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} minLength={2} required /></label><label>Email<input type="email" value={form.email} onChange={event => setForm({ ...form, email: event.target.value })} /></label><label>Department<input value={form.department} onChange={event => setForm({ ...form, department: event.target.value })} /></label><label>Designation<input value={form.designation} onChange={event => setForm({ ...form, designation: event.target.value })} /></label></div><div className="actions"><button type="button" onClick={() => setShowCreate(false)}>Cancel</button><button className="primary" type="submit">Create employee</button></div></form></div>}
-    {passwordEmployee && <div className="modal-backdrop"><form className="card payroll-modal" onSubmit={changeEmployeePassword}><div className="table-head"><div><p className="eyebrow">EMPLOYEE SECURITY</p><h2>Change password for {passwordEmployee.employeeId}</h2></div><button type="button" onClick={closePasswordForm} aria-label="Close password form">×</button></div><p className="muted">Set a temporary password for {passwordEmployee.name}. It will be securely hashed in the database, and the employee should change it after signing in.</p><div className="employee-form"><label>Temporary password<input type="password" value={temporaryPassword} onChange={event => setTemporaryPassword(event.target.value)} minLength={6} maxLength={200} autoComplete="new-password" required /></label><label>Confirm temporary password<input type="password" value={confirmTemporaryPassword} onChange={event => setConfirmTemporaryPassword(event.target.value)} minLength={6} maxLength={200} autoComplete="new-password" required /></label></div>{error && <p className="error">{error}</p>}<div className="actions"><button type="button" onClick={closePasswordForm}>Cancel</button><button className="primary" type="submit">Save employee password</button></div></form></div>}
-  </Shell>;
-}
-function AdminWorkspace({ session, onLogout }: { session: Session; onLogout: () => void }) { const [page, setPage] = useState<AdminPage>(() => (window.location.hash.slice(1) as AdminPage) || 'dashboard'); useEffect(() => { const onHashChange = () => setPage((window.location.hash.slice(1) as AdminPage) || 'dashboard'); window.addEventListener('hashchange', onHashChange); return () => window.removeEventListener('hashchange', onHashChange); }, []); const navigate = (next: AdminPage) => { window.location.hash = next; setPage(next); }; const props = { session, onLogout, onNavigate: navigate, api, Shell }; if (page === 'payroll') return <PayrollPage {...props} />; if (page === 'employees') return <AdminEmployeesWithCreate session={session} onLogout={onLogout} onNavigate={navigate} />; if (page === 'eod-reports') return <EodReportsPage {...props} />; if (page === 'leaves') return <AdminLeavePage session={session} onLogout={onLogout} onNavigate={navigate} />; if (page === 'holidays') return <AdminHolidayPage {...props} />; if (page === 'announcements') return <AdminAnnouncementPage {...props} />; if (page === 'office') return <AdminOfficeCoordinatesPage session={session} onLogout={onLogout} onNavigate={navigate} />; if (page === 'audit' && session.role === 'SUPER_ADMIN') return <AdminGenericDataPage page="audit" session={session} onLogout={onLogout} onNavigate={navigate} />; if (page === 'attendance' || page === 'reports') return <AdminDataPage page={page} session={session} onLogout={onLogout} onNavigate={navigate} />; if (page === 'change-password') return <ChangePasswordPage session={session} onLogout={onLogout} onNavigate={navigate} />; return <AdminHome session={session} onLogout={onLogout} onNavigate={navigate} />; }
 
-function EmployeeHomeV2({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  const [me, setMe] = useState<any>(); const [today, setToday] = useState<any>(); const [message, setMessage] = useState(''); const [locationStatus, setLocationStatus] = useState<'INSIDE' | 'OUTSIDE' | ''>(''); const [busy, setBusy] = useState(false);
-  const load = async () => { const [employee, attendance] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session)]); setMe(employee); setToday(attendance); };
-  useEffect(() => { void load().catch(e => setMessage(e.message)); }, []);
-  const punch = async (type: 'PUNCH_IN'|'PUNCH_OUT') => { setBusy(true); setMessage(''); try { const point = await getLocation(); await api('/employee/location/check', { method: 'POST', body: JSON.stringify(point) }, session); setLocationStatus('INSIDE'); await api(type === 'PUNCH_IN' ? '/attendance/location-only/PUNCH_IN' : '/attendance/location-only/PUNCH_OUT', { method: 'POST', body: JSON.stringify(point) }, session); setMessage('Attendance recorded successfully.'); await load(); } catch (e) { setLocationStatus('OUTSIDE'); setMessage((e as Error).message); } finally { setBusy(false); } };
-  const location: any = undefined; const checkLocation = async () => undefined;
-  return <Shell title="My attendance" session={session} onLogout={onLogout}><section className="hero"><div><p className="eyebrow">GOOD MORNING</p><h1>{me?.name || 'Employee'}</h1><p className="muted">{me?.employeeId} · {me?.department || 'Team'}</p></div><span className="pill">{today?.punchOut ? 'COMPLETED' : today?.punchIn ? 'WORKING' : 'NOT PUNCHED'}</span></section><section className="grid"><div className="card stat"><span>Today's punch in</span><strong>{today?.punchIn ? new Date(today.punchIn.timestamp).toLocaleTimeString() : '--'}</strong></div><div className="card stat"><span>Today's punch out</span><strong>{today?.punchOut ? new Date(today.punchOut.timestamp).toLocaleTimeString() : '--'}</strong></div><div className="card stat"><span>Verification mode</span><strong>LOCATION_ONLY</strong></div></section><div className="card action"><h2>Location-only attendance</h2><p className="muted">Face detection is disabled. Punches require authentication, GPS accuracy, and the configured office radius.</p><div className="actions"><button className="primary" disabled={busy || !!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_IN')}>PUNCH IN</button><button disabled={busy || !today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_OUT')}>PUNCH OUT</button></div>{message && <p className="notice">{message}</p>}</div></Shell>;
-  return <Shell title="My attendance" session={session} onLogout={onLogout}><section className="hero"><div><p className="eyebrow">GOOD MORNING</p><h1>{me?.name || 'Employee'}</h1><p className="muted">{me?.employeeId} · {me?.department || 'Team'}</p></div><span className="pill">{today?.punchOut ? 'COMPLETED' : today?.punchIn ? 'WORKING' : 'NOT PUNCHED'}</span></section><section className="grid"><div className="card stat"><span>Today's punch in</span><strong>{today?.punchIn ? new Date(today.punchIn.timestamp).toLocaleTimeString() : '--'}</strong></div><div className="card stat"><span>Today's punch out</span><strong>{today?.punchOut ? new Date(today.punchOut.timestamp).toLocaleTimeString() : '--'}</strong></div><div className="card stat"><span>Verification mode</span><strong>LOCATION_ONLY</strong></div></section><div className="card location"><div className="table-head"><h2>Location verification</h2><button onClick={() => void checkLocation()} disabled={busy}>Check again</button></div><p className="muted">{location?.officeName || 'No location check yet'}</p><div className="location-grid"><div><span>Distance from office</span><strong>{location ? `${Math.round(location.distanceFromOffice)} m` : '--'}</strong></div><div><span>Allowed radius</span><strong>{location ? `${location.allowedRadiusMeters} m` : '--'}</strong></div><div><span>GPS accuracy</span><strong>{location ? `${Math.round(location.accuracy)} m` : '--'}</strong></div><div><span>Status</span><strong className={location?.locationVerified ? 'good' : 'bad'}>{location ? (location.locationVerified ? 'INSIDE OFFICE' : 'OUTSIDE / INACCURATE') : 'CHECKING'}</strong></div></div></div><div className="card action"><h2>Location-only attendance</h2><p className="muted">Face detection is disabled. Punches require authentication, GPS accuracy, and the configured office radius.</p><div className="actions"><button className="primary" disabled={busy || !!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_IN')}>PUNCH IN</button><button disabled={busy || !today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_OUT')}>PUNCH OUT</button></div>{message && <p className="notice">{message}</p>}</div></Shell>;
-}
-function EmployeeStatusHome({ session, onLogout }: { session: Session; onLogout: () => void }) { const [today, setToday] = useState<any>(); const [history, setHistory] = useState<any[]>([]); const [selectedMonth, setSelectedMonth] = useState('ALL'); const [location, setLocation] = useState<any>(); const [message, setMessage] = useState(''); const [busy, setBusy] = useState(false); const load = async () => { const [current, records] = await Promise.all([api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]); setToday(current); setHistory(records); }; useEffect(() => { void load().catch(e => setMessage(e.message)); }, []); const checkLocation = async (point?: Point) => { const currentPoint = point ?? await getLocation(); const result = await api('/employee/location/check', { method: 'POST', body: JSON.stringify(currentPoint) }, session); setLocation({ ...result, latitude: currentPoint.latitude, longitude: currentPoint.longitude }); return result; }; const punch = async (type: 'PUNCH_IN' | 'PUNCH_OUT') => { setBusy(true); setMessage(''); try { const point = await getLocation(); const result = await checkLocation(point); if (!result.locationVerified) { setMessage(`Outside the allowed office area: ${Math.round(result.distanceFromOffice)}m away (allowed ${result.allowedRadiusMeters}m). GPS accuracy is ±${Math.round(result.accuracy)}m.`); return; } await api(type === 'PUNCH_IN' ? '/attendance/location-only/PUNCH_IN' : '/attendance/location-only/PUNCH_OUT', { method: 'POST', body: JSON.stringify(point) }, session); setMessage('Attendance recorded successfully.'); await load(); } catch (e) { setMessage((e as Error).message); } finally { setBusy(false); } }; const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--'; const months = Array.from(new Set(history.map(record => record.date.slice(0, 7)))); const visibleHistory = selectedMonth === 'ALL' ? history : history.filter(record => record.date.startsWith(selectedMonth)); return <Shell title="My attendance" session={session} onLogout={onLogout}><section className="hero"><div><p className="eyebrow">GOOD MORNING</p><h1>My attendance</h1></div><span className="pill">{today?.punchOut ? 'COMPLETED' : today?.punchIn ? 'WORKING' : 'NOT PUNCHED'}</span></section><section className="grid"><div className="card stat"><span>Today's punch in</span><strong>{time(today?.punchIn?.timestamp)}</strong></div><div className="card stat"><span>Today's punch out</span><strong>{time(today?.punchOut?.timestamp)}</strong></div><div className="card stat"><span>Location</span><strong className={location?.locationVerified ? 'good' : location ? 'bad' : ''}>{location ? (location.locationVerified ? 'INSIDE' : 'OUTSIDE') : '--'}</strong></div></section><div className="card location"><div className="table-head"><h2>Location verification</h2><button onClick={() => void checkLocation()} disabled={busy}>Check again</button></div><p className="muted">{location?.officeName || 'Capture your current location before punching.'}</p><div className="location-grid"><div><span>Distance from office</span><strong>{location ? `${Math.round(location.distanceFromOffice)} m` : '--'}</strong></div><div><span>Allowed radius</span><strong>{location ? `${location.allowedRadiusMeters} m` : '--'}</strong></div><div><span>GPS accuracy</span><strong>{location ? `±${Math.round(location.accuracy)} m` : '--'}</strong></div><div><span>Status</span><strong className={location?.locationVerified ? 'good' : location ? 'bad' : ''}>{location ? (location.locationVerified ? 'INSIDE OFFICE' : 'OUTSIDE / INACCURATE') : 'NOT CHECKED'}</strong></div></div></div><div className="card action"><div className="actions"><button className="primary" disabled={busy || !!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_IN')}>PUNCH IN</button><button disabled={busy || !today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_OUT')}>PUNCH OUT</button></div>{message && <p className="notice">{message}</p>}</div><div className="card attendance-history"><div className="table-head"><h2>Attendance history</h2><label>Month<select value={selectedMonth} onChange={event => setSelectedMonth(event.target.value)}><option value="ALL">All months</option>{months.map(month => <option key={month} value={month}>{new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</option>)}</select></label></div><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Status</th><th>Working time</th></tr></thead><tbody>{visibleHistory.length ? visibleHistory.map((record: any) => <tr key={record.date}><td>{new Date(`${record.date}T00:00:00`).toLocaleDateString()}</td><td>{time(record.punchIn?.timestamp)}</td><td>{time(record.punchOut?.timestamp)}</td><td>{record.status || '--'}</td><td>{record.totalWorkingMinutes ? `${Math.floor(record.totalWorkingMinutes / 60)}h ${record.totalWorkingMinutes % 60}m` : '--'}</td></tr>) : <tr><td colSpan={5}>No attendance records for this month.</td></tr>}</tbody></table></div></div></Shell>; }
-function EmployeeHistoryPage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) { const [history, setHistory] = useState<any[]>([]); const [selectedMonth, setSelectedMonth] = useState('ALL'); const [error, setError] = useState(''); useEffect(() => { void api('/employee/attendance', {}, session).then(setHistory).catch(e => setError(e.message)); }, []); const months = Array.from(new Set(history.map(record => record.date.slice(0, 7)))); const visibleHistory = selectedMonth === 'ALL' ? history : history.filter(record => record.date.startsWith(selectedMonth)); const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--'; return <Shell title="Attendance history" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">MY ATTENDANCE</p><h1>Attendance history</h1><p className="muted">Review your attendance month by month.</p></div><span className="pill">EMPLOYEE</span></section><div className="card attendance-history-page"><div className="table-head"><h2>Monthly attendance</h2><label>Month<select value={selectedMonth} onChange={event => setSelectedMonth(event.target.value)}><option value="ALL">All months</option>{months.map(month => <option key={month} value={month}>{new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</option>)}</select></label></div>{error && <p className="error">{error}</p>}<div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Status</th><th>Working time</th></tr></thead><tbody>{visibleHistory.length ? visibleHistory.map((record: any) => <tr key={record.date}><td>{new Date(`${record.date}T00:00:00`).toLocaleDateString()}</td><td>{time(record.punchIn?.timestamp)}</td><td>{time(record.punchOut?.timestamp)}</td><td>{record.status || '--'}</td><td>{record.totalWorkingMinutes ? `${Math.floor(record.totalWorkingMinutes / 60)}h ${record.totalWorkingMinutes % 60}m` : '--'}</td></tr>) : <tr><td colSpan={5}>No attendance records for this month.</td></tr>}</tbody></table></div></div></Shell>; }
-function EmployeeStatusHomeTracked({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  const [employee, setEmployee] = useState<any>();
-  const [today, setToday] = useState<any>();
-  const [history, setHistory] = useState<any[]>([]);
-  const [selectedMonth, setSelectedMonth] = useState('ALL');
-  const [location, setLocation] = useState<any>();
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  // The polling effect below is set up once, so it must read `busy` through a
-  // ref; a captured `busy` would always be the initial `false`.
-  const busyRef = useRef(false);
-  useEffect(() => { busyRef.current = busy; }, [busy]);
-  const load = async () => {
-    const [profile, current, records] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]);
-    setEmployee(profile); setToday(current); setHistory(records);
-  };
-  const checkLocation = async (point?: Point) => {
-    const currentPoint = point ?? await getLocation();
-    const result = await api('/employee/location/check', { method: 'POST', body: JSON.stringify(currentPoint) }, session);
-    setLocation({ ...result, latitude: currentPoint.latitude, longitude: currentPoint.longitude });
-    return result;
-  };
+function App() {
+  const [session, setSession] = useState<Session | null>(() => getSession());
+  // Follows sign-in, refresh and sign-out in this tab and in other tabs.
+  useEffect(() => subscribeToSession(setSession), []);
+  // Refresh the display name after a reload.
   useEffect(() => {
-    let active = true;
-    // api() always sends the latest stored token, so this long-lived closure
-    // never polls with an expired one. The gate prevents overlapping runs and
-    // collapses focus + visibilitychange (which fire together) into one run.
-    const gate = createPollGate(async () => {
-      try {
-        await load();
-        if (active) await checkLocation();
-      } catch (error) {
-        if (active) setMessage((error as Error).message);
-      }
-    }, { minIntervalMs: 5000, isBlocked: () => busyRef.current });
-    void gate.trigger({ force: true });
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void gate.trigger();
-    }, 30000);
-    const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') void gate.trigger();
-    };
-    window.addEventListener('focus', refreshOnReturn);
-    document.addEventListener('visibilitychange', refreshOnReturn);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refreshOnReturn);
-      document.removeEventListener('visibilitychange', refreshOnReturn);
-    };
-  }, []);
-  const punch = async (type: 'PUNCH_IN' | 'PUNCH_OUT') => {
-    setBusy(true); setMessage('');
-    try {
-      const point = await getLocation();
-      const result = await checkLocation(point);
-      if (!result.locationVerified) { setMessage(`Outside the allowed office area: ${Math.round(result.distanceFromOffice)}m away (allowed ${result.allowedRadiusMeters}m). GPS accuracy is ±${Math.round(result.accuracy)}m.`); return; }
-      await api(type === 'PUNCH_IN' ? '/attendance/punch-in' : '/attendance/punch-out', { method: 'POST', body: JSON.stringify(point) }, session);
-      setMessage(`${type === 'PUNCH_IN' ? 'Punch in' : 'Punch out'} recorded successfully.`); await load();
-    } catch (e) { setMessage((e as Error).message); } finally { setBusy(false); }
-  };
-  const time = (value: any) => value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
-  const locationText = (entry: any) => entry ? `${Number(entry.latitude).toFixed(6)}, ${Number(entry.longitude).toFixed(6)} · ${Math.round(entry.distanceFromOffice ?? 0)}m · ±${Math.round(entry.accuracy ?? 0)}m` : '--';
-  const months = Array.from(new Set(history.map(record => record.date.slice(0, 7))));
-  const visibleHistory = selectedMonth === 'ALL' ? history : history.filter(record => record.date.startsWith(selectedMonth));
-  const employeeLabel = employee?.name || session.employeeId || 'Employee';
-  const employeeId = employee?.employeeId || session.employeeId || '';
-  return <Shell title={employeeLabel} session={session} onLogout={onLogout}><section className="hero"><div><p className="eyebrow">EMPLOYEE DASHBOARD</p><h1>{employeeLabel}</h1><p className="muted">Employee ID: {employeeId}</p></div><span className="pill">{today?.punchOut ? 'COMPLETED' : today?.punchIn ? 'WORKING' : 'NOT PUNCHED'}</span></section><section className="grid"><div className="card stat"><span>Today's punch in</span><strong>{time(today?.punchIn?.timestamp)}</strong></div><div className="card stat"><span>Today's punch out</span><strong>{time(today?.punchOut?.timestamp)}</strong></div><div className="card stat"><span>Current location</span><strong className={location?.locationVerified ? 'good' : location ? 'bad' : ''}>{location ? (location.locationVerified ? 'INSIDE' : 'OUTSIDE') : '--'}</strong></div></section><div className="card location"><div className="table-head"><h2>Saved punch locations</h2><button onClick={() => void checkLocation()} disabled={busy}>Check again</button></div><div className="location-grid"><div><span>Punch-in location</span><strong>{locationText(today?.punchIn)}</strong><small>{today?.punchIn ? time(today.punchIn.timestamp) : 'Not punched in'}</small></div><div><span>Punch-out location</span><strong>{locationText(today?.punchOut)}</strong><small>{today?.punchOut ? time(today.punchOut.timestamp) : 'Not punched out'}</small></div><div><span>Office</span><strong>{location?.officeName || today?.punchIn?.locationName || '--'}</strong></div><div><span>Latest status</span><strong className={location?.locationVerified ? 'good' : location ? 'bad' : ''}>{location ? (location.locationVerified ? 'INSIDE OFFICE' : 'OUTSIDE / INACCURATE') : 'NOT CHECKED'}</strong></div></div></div><div className="card action"><div className="actions"><button className="primary" disabled={busy || !!today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_IN')}>PUNCH IN</button><button disabled={busy || !today?.punchIn || !!today?.punchOut} onClick={() => void punch('PUNCH_OUT')}>PUNCH OUT</button></div>{message && <p className="notice">{message}</p>}</div><div className="card attendance-history"><div className="table-head"><h2>Attendance history</h2><label>Month<select value={selectedMonth} onChange={event => setSelectedMonth(event.target.value)}><option value="ALL">All months</option>{months.map(month => <option key={month} value={month}>{new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</option>)}</select></label></div><div style={{ overflowX: 'auto' }}><table><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Status</th><th>Working time</th></tr></thead><tbody>{visibleHistory.length ? visibleHistory.map((record: any) => <tr key={record.date}><td>{new Date(`${record.date}T00:00:00`).toLocaleDateString()}</td><td>{time(record.punchIn?.timestamp)}</td><td>{time(record.punchOut?.timestamp)}</td><td>{record.status || '--'}</td><td>{record.totalWorkingMinutes ? `${Math.floor(record.totalWorkingMinutes / 60)}h ${record.totalWorkingMinutes % 60}m` : '--'}</td></tr>) : <tr><td colSpan={5}>No attendance records for this month.</td></tr>}</tbody></table></div></div></Shell>;
+    if (!session) return;
+    void api('/auth/session', {}, session).then(result => {
+      const current = getSession();
+      if (current && (current.mustChangePassword || (result.name && current.name !== result.name))) updateSession({ mustChangePassword: false, name: result.name ?? current.name });
+    }).catch(() => undefined);
+  }, [sessionIdentity(session)]);
+  let content: React.ReactNode;
+  if (!session) content = <Login />;
+  else content = session.role === 'EMPLOYEE' ? <EmployeeWorkspace key={sessionIdentity(session)} session={session} /> : <AdminWorkspace key={sessionIdentity(session)} session={session} />;
+  return <>{content}<InstallPrompt /></>;
 }
-function EmployeeWorkspace({ session, onLogout }: { session: Session; onLogout: () => void }) { const [page, setPage] = useState<AdminPage>(window.location.hash === '#employee-history' ? 'employee-history' : window.location.hash === '#eod-reports' ? 'eod-reports' : window.location.hash === '#salary-slips' ? 'salary-slips' : window.location.hash === '#employee-leaves' ? 'employee-leaves' : window.location.hash === '#employee-holidays' ? 'employee-holidays' : window.location.hash === '#employee-announcements' ? 'employee-announcements' : window.location.hash === '#change-password' ? 'change-password' : 'dashboard'); useEffect(() => { const onHashChange = () => setPage(window.location.hash === '#employee-history' ? 'employee-history' : window.location.hash === '#eod-reports' ? 'eod-reports' : window.location.hash === '#salary-slips' ? 'salary-slips' : window.location.hash === '#employee-leaves' ? 'employee-leaves' : window.location.hash === '#employee-holidays' ? 'employee-holidays' : window.location.hash === '#employee-announcements' ? 'employee-announcements' : window.location.hash === '#change-password' ? 'change-password' : 'dashboard'); window.addEventListener('hashchange', onHashChange); return () => window.removeEventListener('hashchange', onHashChange); }, []); const props = { session, onLogout, onNavigate: setPage, api, Shell }; if (page === 'eod-reports') return <EodReportsPage {...props} employee />; if (page === 'salary-slips') return <PayrollPage {...props} employee />; if (page === 'employee-history') return <EmployeeHistoryPage session={session} onLogout={onLogout} onNavigate={setPage} />; if (page === 'employee-leaves') return <EmployeeLeavePage session={session} onLogout={onLogout} />; if (page === 'employee-holidays') return <EmployeeHolidayPage {...props} />; if (page === 'employee-announcements') return <EmployeeAnnouncementPage {...props} />; if (page === 'change-password') return <ChangePasswordPage session={session} onLogout={onLogout} onNavigate={setPage} />; return <EmployeeStatusHomeTracked session={session} onLogout={onLogout} />; }
-class AppErrorBoundary extends React.Component<React.PropsWithChildren, { error: Error | null }> { state = { error: null as Error | null }; static getDerivedStateFromError(error: Error) { return { error }; } render() { if (this.state.error) return <div className="auth"><div className="card"><h1>Application error</h1><p className="error">{this.state.error.message || 'The page could not be displayed.'}</p><button className="primary" onClick={() => window.location.reload()}>Reload application</button></div></div>; return this.props.children; } }
-// Session state follows the shared store: sign-in, refresh and sign-out in this
-// tab and in other tabs (storage events). Views are keyed by account identity so
-// that if another tab signs in as a different user, no stale data is shown.
-function App() { const [session, setSession] = useState<Session | null>(() => getSession()); const logout = () => { clearSession(); setSession(null); }; useEffect(() => { setSession(getSession()); return subscribeToSession(setSession); }, []); const identity = sessionIdentity(session); return <><InstallPrompt />{!session ? <Login onLogin={setSession} /> : session.role !== 'EMPLOYEE' ? <AdminWorkspace key={identity} session={session} onLogout={logout} /> : <EmployeeWorkspace key={identity} session={session} onLogout={logout} />}</>; }
-function ChangePasswordPage({ session, onLogout, onNavigate }: { session: Session; onLogout: () => void; onNavigate: (page: AdminPage) => void }) {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [visibleFields, setVisibleFields] = useState<Record<string, boolean>>({});
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); setMessage(''); setError('');
-    if (newPassword !== confirmPassword) return setError('New passwords do not match.');
-    if (newPassword.length < 6) return setError('New password must be at least 6 characters.');
-    try { await api('/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }, session); updateSession({ mustChangePassword: false }); setMessage('Password changed successfully.'); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); } catch (e) { setError((e as Error).message); }
-  };
-  const passwordField = (key: string, label: string, value: string, onChange: (value: string) => void, minLength?: number) => <label>{label}<span style={{ position: 'relative', display: 'block' }}><input style={{ width: '100%', paddingRight: 48 }} type={visibleFields[key] ? 'text' : 'password'} value={value} onChange={event => onChange(event.target.value)} minLength={minLength} required /><button type="button" aria-label={visibleFields[key] ? `Hide ${label}` : `Show ${label}`} onClick={() => setVisibleFields(fields => ({ ...fields, [key]: !fields[key] }))} style={{ position: 'absolute', right: 6, top: 5, padding: '6px 9px', border: 0, background: 'transparent', fontSize: 16 }}>{visibleFields[key] ? '🙈' : '👁'}</button></span></label>;
-  const accountLabel = session.role === 'SUPER_ADMIN' ? 'SUPER ADMIN' : session.role;
-  return <Shell title="Change password" session={session} onLogout={onLogout} onNavigate={onNavigate}><section className="hero"><div><p className="eyebrow">ACCOUNT SECURITY</p><h1>Change password</h1><p className="muted">Enter your current password, then choose a private password that is at least 6 characters long. The new password is securely saved to your account in the database.</p></div><span className="pill">{accountLabel}</span></section><form className="card employee-form" onSubmit={submit}>{passwordField('current', 'Current password', currentPassword, setCurrentPassword)}{passwordField('new', 'New password', newPassword, setNewPassword, 6)}{passwordField('confirm', 'Confirm new password', confirmPassword, setConfirmPassword, 6)}{message && <p className="notice">{message}</p>}{error && <p className="error">{error}</p>}<button className="primary" type="submit">Save new password</button></form></Shell>;
-}
-if ('serviceWorker' in navigator) window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js'); });
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js'); });
 createRoot(document.getElementById('root')!).render(<React.StrictMode><AppErrorBoundary><App /></AppErrorBoundary></React.StrictMode>);

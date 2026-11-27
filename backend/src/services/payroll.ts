@@ -8,7 +8,10 @@ export type SalaryValues = {
 };
 
 export const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
-export function calculatePayroll(input: SalaryValues) {
+export function calculatePayroll(raw: SalaryValues) {
+  // Missing components count as zero (never NaN).
+  const num = (value: unknown) => { const n = Number(value ?? 0); return Number.isFinite(n) ? n : 0; };
+  const input = { ...raw, basicSalary: num(raw.basicSalary), hra: num(raw.hra), otherAllowances: num(raw.otherAllowances), bonus: num(raw.bonus), overtime: num(raw.overtime), otherEarnings: num(raw.otherEarnings), pf: num(raw.pf), professionalTax: num(raw.professionalTax), tds: num(raw.tds), otherDeductions: num(raw.otherDeductions) };
   const basicSalary = roundMoney(input.basicSalary);
   const allowances = roundMoney(input.hra + input.otherAllowances + input.overtime);
   const bonus = roundMoney(input.bonus);

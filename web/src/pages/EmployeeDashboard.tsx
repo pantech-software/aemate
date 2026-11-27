@@ -1,0 +1,156 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, ApiError, type Session } from '../session';
+import { createPollGate } from '../polling';
+import { businessDate, formatDate, formatDuration, formatTime, greeting } from '../dates';
+import { getBestLocation, gpsStatus, isDesktop, readyFix, startGpsWarmup, subscribeGps, type GpsStatus, type Point } from '../geo';
+import { Notice, Shell } from '../Shell';
+
+type LocationResult = { officeName?: string; distanceMeters: number; allowedRadiusMeters: number; accuracyMeters: number; inside: boolean };
+type Phase = 'idle' | 'locating' | 'submitting';
+type Message = { kind: 'success' | 'error' | 'info' | 'warning'; text: string } | null;
+
+const REFRESH_EVERY_MS = 60_000;
+
+function useNow(intervalMs: number) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const timer = window.setInterval(() => setNow(new Date()), intervalMs); return () => window.clearInterval(timer); }, [intervalMs]);
+  return now;
+}
+
+export default function EmployeeDashboard({ session }: { session: Session }) {
+  const [profile, setProfile] = useState<any>();
+  const [today, setToday] = useState<any>(null);
+  const [recent, setRecent] = useState<any[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [message, setMessage] = useState<Message>(null);
+  const [location, setLocation] = useState<LocationResult | null>(null);
+  const now = useNow(30_000);
+  const [gps, setGps] = useState<GpsStatus>(() => gpsStatus());
+  const busyRef = useRef(false);
+  busyRef.current = phase !== 'idle';
+
+  const load = async () => {
+    const [me, current, history] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]);
+    setProfile(me); setToday(current); setRecent((history ?? []).slice(0, 7)); setLoaded(true);
+  };
+
+  useEffect(() => {
+    let active = true;
+    // Attendance status only — no GPS polling (it drains the battery and is not needed until a punch).
+    const gate = createPollGate(async () => { try { await load(); } catch (error) { if (active) setMessage({ kind: 'error', text: (error as Error).message }); } }, { minIntervalMs: 10_000, isBlocked: () => busyRef.current });
+    void gate.trigger({ force: true });
+    const interval = window.setInterval(() => { if (document.visibilityState === 'visible') void gate.trigger(); }, REFRESH_EVERY_MS);
+    const onReturn = () => { if (document.visibilityState === 'visible') void gate.trigger(); };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    return () => { active = false; window.clearInterval(interval); document.removeEventListener('visibilitychange', onReturn); window.removeEventListener('focus', onReturn); };
+  }, []);
+
+  const dayDone = Boolean(today?.punchOut);
+  // Keep a GPS fix warm while the screen is visible and a punch is still possible,
+  // so tapping Punch is instant instead of waiting for a cold GPS start.
+  useEffect(() => {
+    if (!loaded || dayDone) return;
+    let stop: (() => void) | null = null;
+    const sync = () => {
+      if (document.visibilityState === 'visible' && !stop) stop = startGpsWarmup();
+      else if (document.visibilityState !== 'visible' && stop) { stop(); stop = null; }
+    };
+    sync();
+    const unsubscribe = subscribeGps(() => setGps(gpsStatus()));
+    const refreshStatus = window.setInterval(() => setGps(gpsStatus()), 5_000);
+    document.addEventListener('visibilitychange', sync);
+    return () => { document.removeEventListener('visibilitychange', sync); window.clearInterval(refreshStatus); unsubscribe(); stop?.(); };
+  }, [loaded, dayDone]);
+
+  const locate = async (): Promise<Point> => {
+    const ready = readyFix();
+    if (ready) return ready;
+    setPhase('locating');
+    setMessage({ kind: 'info', text: 'Getting your location… keep this screen open.' });
+    return getBestLocation();
+  };
+
+  const checkLocation = async () => {
+    if (busyRef.current) return;
+    try {
+      const point = await locate();
+      const result = await api('/employee/location/check', { method: 'POST', body: JSON.stringify({ ...point, device: isDesktop() ? 'desktop' : 'mobile' }) }, session);
+      const inside = Boolean(result.locationVerified);
+      setLocation({ officeName: result.officeName, distanceMeters: Math.round(result.distanceMeters ?? result.distanceFromOffice ?? 0), allowedRadiusMeters: result.allowedRadiusMeters, accuracyMeters: Math.round(result.accuracy ?? point.accuracy), inside });
+      setMessage(inside ? { kind: 'success', text: 'You are inside the office area. You can punch now.' } : { kind: 'warning', text: result.accuracyVerified === false ? 'Your GPS signal is weak. Move near a window and check again.' : 'You are outside the office area.' });
+    } catch (error) { setMessage({ kind: 'error', text: (error as Error).message }); } finally { setPhase('idle'); }
+  };
+
+  const punch = async (type: 'PUNCH_IN' | 'PUNCH_OUT') => {
+    if (busyRef.current) return;
+    try {
+      const point = await locate();
+      setPhase('submitting');
+      setMessage({ kind: 'info', text: type === 'PUNCH_IN' ? 'Recording your punch in…' : 'Recording your punch out…' });
+      const result = await api(type === 'PUNCH_IN' ? '/attendance/punch-in' : '/attendance/punch-out', { method: 'POST', body: JSON.stringify({ ...point, device: isDesktop() ? 'desktop' : 'mobile' }) }, session);
+      if (result.location) setLocation({ ...result.location, inside: true });
+      setToday(result);
+      setMessage({ kind: 'success', text: `${type === 'PUNCH_IN' ? 'Punched in' : 'Punched out'} at ${formatTime(type === 'PUNCH_IN' ? result.punchIn?.timestamp : result.punchOut?.timestamp)}.` });
+      void load().catch(() => undefined);
+    } catch (error) {
+      if (error instanceof ApiError && error.body?.location) setLocation({ ...error.body.location, inside: false });
+      if (error instanceof ApiError && error.status === 409) void load().catch(() => undefined);
+      setMessage({ kind: 'error', text: (error as Error).message });
+    } finally { setPhase('idle'); }
+  };
+
+  const punchedIn = Boolean(today?.punchIn);
+  const punchedOut = Boolean(today?.punchOut);
+  const workedMinutes = punchedOut ? today?.totalWorkingMinutes : punchedIn ? (now.getTime() - new Date(today.punchIn.timestamp).getTime()) / 60000 : 0;
+  const status = punchedOut ? { label: 'Day complete', tone: 'done' } : punchedIn ? { label: 'Working', tone: 'working' } : { label: 'Not punched in', tone: 'idle' };
+  const name = profile?.name || session.name || session.employeeId || 'there';
+  const busyLabel = phase === 'locating' ? 'Getting location…' : phase === 'submitting' ? 'Saving…' : null;
+
+  return <Shell title="Today" session={session}>
+    <section className="hero">
+      <div>
+        <p className="eyebrow">{formatDate(businessDate(now))}</p>
+        <h1>{greeting(now)}, {String(name).split(' ')[0]}</h1>
+        <p className="muted">{profile?.employeeId || session.employeeId}{profile?.designation ? ` · ${profile.designation}` : ''}</p>
+      </div>
+    </section>
+
+    <div className={`card punch-card tone-${status.tone}`}>
+      <div className="punch-status">
+        <span className={`status-dot ${status.tone}`} aria-hidden="true" />
+        <div><strong>{loaded ? status.label : 'Loading…'}</strong><span className="muted">{punchedOut ? `Worked ${formatDuration(workedMinutes)}` : punchedIn ? `Since ${formatTime(today.punchIn.timestamp)} · ${formatDuration(workedMinutes)} so far` : 'Punch in when you reach the office.'}</span></div>
+      </div>
+      <div className="punch-times">
+        <div><span>Punch in</span><strong>{formatTime(today?.punchIn?.timestamp)}</strong></div>
+        <div><span>Punch out</span><strong>{formatTime(today?.punchOut?.timestamp)}</strong></div>
+        <div><span>Working time</span><strong>{punchedIn ? formatDuration(workedMinutes) : '--'}</strong></div>
+      </div>
+      {!punchedOut && <button className="primary punch-button" disabled={!loaded || phase !== 'idle'} onClick={() => void punch(punchedIn ? 'PUNCH_OUT' : 'PUNCH_IN')}>
+        {busyLabel ?? (punchedIn ? 'Punch out' : 'Punch in')}
+      </button>}
+      {message && <Notice kind={message.kind} onClose={phase === 'idle' ? () => setMessage(null) : undefined}>{message.text}</Notice>}
+      {!punchedOut && <p className={`gps-status gps-${gps.state}`}><span aria-hidden="true" />{gps.state === 'ready' ? `Location ready · ±${gps.accuracy} m` : gps.state === 'approximate' ? `Approximate location only · ±${gps.accuracy} m${gps.accuracy! >= 1000 ? ' (laptop location)' : ''}` : gps.state === 'denied' ? 'Location is blocked — allow location access in your settings' : gps.state === 'unsupported' ? 'Location is not available in this browser' : 'Finding your location…'}</p>}
+      <p className="hint">Attendance is only accepted inside the office area.</p>
+    </div>
+
+    <div className="card">
+      <div className="card-head"><h2>Office location</h2><button className="small" onClick={() => void checkLocation()} disabled={phase !== 'idle'}>{phase === 'locating' ? 'Checking…' : 'Check my location'}</button></div>
+      {location ? <div className="metric-grid">
+        <div><span>Status</span><strong className={location.inside ? 'good' : 'bad'}>{location.inside ? 'Inside office' : 'Outside office'}</strong></div>
+        <div><span>Distance</span><strong>{location.distanceMeters} m</strong></div>
+        <div><span>Allowed</span><strong>{location.allowedRadiusMeters} m</strong></div>
+        <div><span>GPS accuracy</span><strong>±{location.accuracyMeters} m</strong></div>
+      </div> : <p className="muted">Not checked yet. Use “Check my location” if you are unsure whether you are inside the office area.</p>}
+    </div>
+
+    <div className="card">
+      <div className="card-head"><h2>Last 7 days</h2><a className="link" href="#employee-history">Full history →</a></div>
+      {recent.length ? <ul className="day-list">{recent.map(record => <li key={record.date}>
+        <div><strong>{formatDate(record.date)}</strong><span className="muted">{formatTime(record.punchIn?.timestamp)} – {formatTime(record.punchOut?.timestamp)}</span></div>
+        <div className="day-list-right"><span className="tag">{record.punchIn && !record.punchOut && record.date !== businessDate(now) ? 'NO PUNCH OUT' : (record.status || '--').replace('_', ' ')}</span><span className="muted">{record.totalWorkingMinutes ? formatDuration(record.totalWorkingMinutes) : ''}</span></div>
+      </li>)}</ul> : <p className="muted">{loaded ? 'No attendance recorded yet.' : 'Loading…'}</p>}
+    </div>
+  </Shell>;
+}

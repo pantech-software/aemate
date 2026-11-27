@@ -8,3 +8,6 @@ coverage/
 .expo/
 .venv/
 *.log
+*.tsbuildinfo
+# Raw WhatsApp exports and migration reports contain personal data.
+backend/whatsapp-*.json

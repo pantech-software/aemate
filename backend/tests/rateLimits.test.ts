@@ -9,6 +9,7 @@ import routes from '../src/routes.js';
 import { hashPassword, signAccessToken, signRefreshToken } from '../src/security.js';
 import { RATE_LIMITS, createRateLimiters, mountRateLimiters, type RateLimitValues } from '../src/rateLimits.js';
 import { call, startServer, type TestServer } from './helpers/http.js';
+import { query } from './helpers/query.js';
 
 // Models are taken from Mongoose's registry (populated by routes.ts) rather than
 // importing src/models.ts again: on Windows, `npm test` can resolve the same
@@ -32,13 +33,13 @@ function employeeUser(n: number): FakeUser {
 function stubDirectory() {
   vi.spyOn(User, 'findOne').mockImplementation(((filter: any) => {
     const roles: string[] = filter.role?.$in ?? [filter.role];
-    return Promise.resolve(users.find(user => user.loginId === filter.loginId && roles.includes(user.role) && user.status === filter.status) ?? null);
+    return query(users.find(user => user.loginId.toLowerCase() === String(filter.loginId).toLowerCase() && roles.includes(user.role) && user.status === filter.status) ?? null);
   }) as any);
-  vi.spyOn(User, 'findById').mockImplementation(((id: string) => Promise.resolve(users.find(user => user.id === id) ?? null)) as any);
+  vi.spyOn(User, 'findById').mockImplementation(((id: string) => query(users.find(user => user.id === id) ?? null)) as any);
   vi.spyOn(User, 'updateOne').mockResolvedValue({} as any);
   vi.spyOn(Employee, 'findOne').mockImplementation(((filter: any) => {
     const user = users.find(item => item.employeeId === filter.employeeId);
-    return Promise.resolve(user ? { employeeId: user.employeeId, status: 'ACTIVE', faceVerificationStatus: 'NOT_ENROLLED' } : null);
+    return query(user ? { employeeId: user.employeeId, status: 'ACTIVE', faceVerificationStatus: 'NOT_ENROLLED' } : null);
   }) as any);
 }
 

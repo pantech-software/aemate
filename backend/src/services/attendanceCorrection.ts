@@ -48,6 +48,7 @@ export function buildAttendanceCorrection(current: AttendanceLike | null, input:
     punchOut,
     totalWorkingMinutes,
     status,
+    statusOverridden: input.status !== undefined,
     manuallyAdjusted: true,
     lastAdjustedBy: actor,
     lastAdjustedAt: adjustedAt

@@ -3,7 +3,7 @@
 // token actually sent is always the latest one in storage, so long-lived
 // closures (polling, intervals) can never send a stale token.
 
-export type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string; mustChangePassword?: boolean };
+export type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string; loginId?: string; name?: string; mustChangePassword?: boolean };
 
 export const SESSION_STORAGE_KEY = 'ae-session';
 export const SESSION_EXPIRED_EVENT = 'ae-auth-expired';
@@ -24,6 +24,11 @@ function resolveApiBase() {
   return `${protocol}//${host}:5000/api`;
 }
 export const API = resolveApiBase();
+
+/** An API error response. `code` and `body` carry structured details (e.g. distance from office). */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly body: any = {}) { super(message); this.name = 'ApiError'; }
+}
 
 /** The session is gone or rejected by the server; the user must sign in again. */
 export class SessionExpiredError extends Error {
@@ -70,7 +75,7 @@ export function storeSession(session: Session) {
 }
 
 /** Merge a change into the *current* session (never into a possibly stale copy). */
-export function updateSession(change: Partial<Pick<Session, 'mustChangePassword'>>) {
+export function updateSession(change: Partial<Omit<Session, 'role'>>) {
   const current = getSession();
   if (current) storeSession({ ...current, ...change });
 }
@@ -211,7 +216,7 @@ export async function authorizedFetch(path: string, init: RequestInit = {}): Pro
   try { return await send(path, init, token); } catch (error) { logNetworkError(path, init, error); throw backendUnavailable(); }
 }
 
-const backendUnavailable = () => new Error('Backend unavailable. Check that the API is running on port 5000.');
+const backendUnavailable = () => new Error('Cannot reach the server. Check your internet connection and try again.');
 function logNetworkError(path: string, init: RequestInit, error: unknown) {
   console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', message: error instanceof Error ? error.message : String(error) });
 }
@@ -234,9 +239,20 @@ export async function api(path: string, init: RequestInit = {}, session?: Sessio
       const seconds = retryAfter ? Number(retryAfter) : NaN;
       const wait = Number.isFinite(seconds) ? ` Try again in ${Math.max(1, Math.ceil(seconds / 60))} minute${Math.ceil(seconds / 60) === 1 ? '' : 's'}.` : ' Please try again later.';
       const message = body.error || 'Too many requests.';
-      throw new Error(message.endsWith('Please try again later.') ? message : message + wait);
+      throw new ApiError(message.endsWith('Please try again later.') ? message : message + wait, 429, body.code, body);
     }
-    throw new Error(body.error || `Request failed (${response.status})`);
+    throw new ApiError(body.error || `Request failed (${response.status})`, response.status, body.code, body);
   }
   return body;
+}
+
+/** Download an authenticated file (CSV export, salary slip PDF) and hand it to the user. */
+export async function downloadFile(path: string, filename: string) {
+  const response = await authorizedFetch(path);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new ApiError(body.error || `Download failed (${response.status})`, response.status, body.code, body);
+  }
+  const { saveBlob } = await import('./download');
+  await saveBlob(await response.blob(), filename);
 }

@@ -1,0 +1,15 @@
+{
+  "cli": { "version": ">= 10.0.0", "appVersionSource": "local" },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "android": { "buildType": "apk" },
+      "env": { "EXPO_PUBLIC_WEB_URL": "https://YOUR-WEB-APP-DOMAIN" }
+    },
+    "production": {
+      "android": { "buildType": "app-bundle" },
+      "env": { "EXPO_PUBLIC_WEB_URL": "https://YOUR-WEB-APP-DOMAIN" }
+    }
+  },
+  "submit": { "production": {} }
+}

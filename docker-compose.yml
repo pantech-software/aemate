@@ -4,8 +4,12 @@ services:
     restart: unless-stopped
     volumes:
       - ae-mongodb:/data/db
-    ports:
-      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Not published to the host: only the API can reach the database.
     networks:
       - internal
   api:
@@ -13,15 +17,24 @@ services:
     restart: unless-stopped
     env_file: ./backend/.env
     environment:
+      NODE_ENV: production
       MONGODB_URI: mongodb://mongodb:27017/ae_global_attendance
+      # The API is published directly (no reverse proxy in this file), so client
+      # X-Forwarded-For headers must not be trusted. Use 1 behind a proxy/load balancer.
+      TRUST_PROXY_HOPS: "0"
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_healthy
     ports:
       - "5000:5000"
     networks:
       - internal
+      - public
 volumes:
   ae-mongodb:
 networks:
+  # No outbound or host access; database traffic only.
   internal:
     internal: true
+  # Lets the published API port reach the host.
+  public:
