@@ -1,23 +1,63 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { DatePicker, MonthPicker } from '../DatePicker';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
 import { api, type Session } from '../session';
 import { businessDate, businessMonth, formatDate, formatMonth } from '../dates';
 import { confirmDialog, Modal, Notice, PageHeader, Shell } from '../Shell';
 import { leaveDayCount, paidLabel, PaidLeaveChoice } from '../PaidLeaveChoice';
+import { PaidLeaveEditor } from './PaidLeaveEditor';
 
 // Whether leave is paid is chosen separately (paid leave or LOP); 'Unpaid' stays only to label older leave.
 const LEAVE_TYPES = [['CASUAL', 'Casual'], ['SICK', 'Sick'], ['EARNED', 'Earned'], ['OTHER', 'Other']];
 const TYPE_LABELS: Record<string, string> = { ...Object.fromEntries(LEAVE_TYPES), UNPAID: 'Unpaid' };
 const statusTone: Record<string, string> = { APPROVED: 'tag-good', REJECTED: 'tag-bad', PENDING: 'tag-warn' };
 const dayCount = (value: number) => `${value} day${value === 1 ? '' : 's'}`;
-type Balances = { month: string; policyStartMonth: string; rows: Array<{ employeeId: string; name: string; opening: number | null; paid: number | null; unpaid: number | null; closing: number | null; pendingPaid?: number; available?: number | null }> };
+const PAGE_SIZE = 20;
+const BALANCE_PAGE = 30;
+const LONG_REASON = 140;
+const STATUS_TABS: Array<[string, string]> = [['PENDING', 'Pending'], ['APPROVED', 'Approved'], ['REJECTED', 'Rejected'], ['', 'All']];
+const STATUS_LABEL: Record<string, string> = { PENDING: 'Pending', APPROVED: 'Approved', REJECTED: 'Rejected' };
+type Paged = { rows: any[]; total: number; page: number; pages: number; counts: Record<string, number> };
+type BalanceFilter = '' | 'LOP' | 'REQUESTED' | 'NONE_LEFT' | 'ADJUSTED';
+const BALANCE_FILTERS: Array<[BalanceFilter, string]> = [['', 'All'], ['LOP', 'Has LOP'], ['REQUESTED', 'Requested'], ['NONE_LEFT', 'None left'], ['ADJUSTED', 'Adjusted']];
+const savedTab = () => (sessionStorage.getItem('ae-leave-tab') === 'balances' ? 'balances' : 'requests') as 'requests' | 'balances';
+
+// An older backend answers with the plain list: treat it as one page (its counts cover only what it returned).
+const normalisePage = (result: any): Paged => {
+  if (!Array.isArray(result)) return { rows: result?.rows ?? [], total: result?.total ?? 0, page: result?.page ?? 1, pages: result?.pages ?? 1, counts: { PENDING: 0, APPROVED: 0, REJECTED: 0, ...result?.counts } };
+  const counts: Record<string, number> = { PENDING: 0, APPROVED: 0, REJECTED: 0 };
+  for (const leave of result) counts[leave.status] = (counts[leave.status] ?? 0) + 1;
+  return { rows: result, total: result.length, page: 1, pages: 1, counts };
+};
+
+/** A leave reason: long ones are cut to two lines with "Read more". */
+function Reason({ text }: { text?: string }) {
+  const [open, setOpen] = useState(false);
+  if (!text?.trim()) return <p className="leave-reason muted">No reason given</p>;
+  const long = text.length > LONG_REASON;
+  return <div className="leave-reason-wrap">
+    <p className={`leave-reason${long && !open ? ' clamped' : ''}`}>{text}</p>
+    {long && <button type="button" className="link-button" onClick={() => setOpen(value => !value)} aria-expanded={open}>{open ? 'Show less' : 'Read more'}</button>}
+  </div>;
+}
+
+type Balances = { month: string; policyStartMonth: string; rows: Array<{ employeeId: string; name: string; opening: number | null; paid: number | null; unpaid: number | null; closing: number | null; pendingPaid?: number; available?: number | null; adjusted?: number }> };
 
 export default function AdminLeave({ session }: { session: Session }) {
+  const [tab, setTabState] = useState(savedTab);
+  const setTab = (next: 'requests' | 'balances') => { sessionStorage.setItem('ae-leave-tab', next); setTabState(next); window.scrollTo({ top: 0 }); };
   const [leaves, setLeaves] = useState<any[]>([]);
+  const [paging, setPaging] = useState<{ page: number; pages: number; total: number }>({ page: 1, pages: 1, total: 0 });
+  const [counts, setCounts] = useState<Record<string, number>>({ PENDING: 0, APPROVED: 0, REJECTED: 0 });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [balanceFilter, setBalanceFilter] = useState<BalanceFilter>('');
+  const [balanceShown, setBalanceShown] = useState(BALANCE_PAGE);
+  const loadToken = useRef(0);
   const [employees, setEmployees] = useState<any[]>([]);
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('PENDING');
+  // A link from the dashboard can ask for a status (read once, then forgotten).
+  const [status, setStatus] = useState(() => { const asked = sessionStorage.getItem('ae-leave-status'); return asked === 'APPROVED' || asked === 'REJECTED' || asked === '' ? asked : 'PENDING'; });
+  useEffect(() => { sessionStorage.removeItem('ae-leave-status'); }, []);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -27,17 +67,40 @@ export default function AdminLeave({ session }: { session: Session }) {
   const [balanceMonth, setBalanceMonth] = useState(businessMonth());
   const [balances, setBalances] = useState<Balances | null>(null);
   const [balanceSearch, setBalanceSearch] = useState('');
+  const [editingBalance, setEditingBalance] = useState<Balances['rows'][number] | null>(null);
   const [formBalance, setFormBalance] = useState<Balances['rows'][number] | null | undefined>(null);
 
-  const load = async () => {
-    setLoading(true);
-    const params = new URLSearchParams();
+  // One page of requests at a time; "Show more" adds the next page. An answer is used only if it is still the latest request.
+  const fetchPage = (page: number) => {
+    const params = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
     if (search.trim()) params.set('search', search.trim());
     if (status) params.set('status', status);
-    try { setLeaves(await api(`/admin/leaves?${params}`, {}, session)); } catch (e) { setError((e as Error).message); } finally { setLoading(false); }
+    return api(`/admin/leaves?${params}`, {}, session).then(normalisePage);
+  };
+  const load = async () => {
+    const token = ++loadToken.current;
+    setLoading(true);
+    try {
+      const result = await fetchPage(1);
+      if (token !== loadToken.current) return;
+      setLeaves(result.rows); setPaging(result); setCounts(result.counts);
+    } catch (e) { if (token === loadToken.current) setError((e as Error).message); } finally { if (token === loadToken.current) setLoading(false); }
+  };
+  const loadMore = async () => {
+    const token = loadToken.current;
+    setLoadingMore(true);
+    try {
+      const result = await fetchPage(paging.page + 1);
+      if (token !== loadToken.current) return;
+      setLeaves(current => [...current, ...result.rows.filter(row => !current.some(item => item._id === row._id))]); setPaging(result); setCounts(result.counts);
+    } catch (e) { setError((e as Error).message); } finally { setLoadingMore(false); }
   };
   const loadBalances = async () => { try { setBalances(await api(`/admin/leaves/balances?month=${balanceMonth}`, {}, session)); } catch (e) { setError(`Paid leave balances could not be loaded: ${(e as Error).message}`); } };
   useEffect(() => { void load(); }, [status]);
+  // Search as you type, after a short pause.
+  const firstSearch = useRef(true);
+  useEffect(() => { if (firstSearch.current) { firstSearch.current = false; return; } const timer = window.setTimeout(() => void load(), 350); return () => window.clearTimeout(timer); }, [search]);
+  useEffect(() => { setBalanceShown(BALANCE_PAGE); }, [balanceMonth, balanceSearch, balanceFilter]);
   useEffect(() => { void loadBalances(); }, [balanceMonth]);
   // Balance of the employee being given leave, in the month the leave starts.
   useEffect(() => {
@@ -66,49 +129,74 @@ export default function AdminLeave({ session }: { session: Session }) {
     <PageHeader eyebrow="ADMINISTRATION" title="Leave" subtitle="Review requests and record leave for employees." actions={<button className="primary" onClick={() => { setError(''); setCreating(true); }}>Record leave</button>} />
     <Notice kind="success" onClose={() => setMessage('')}>{message}</Notice>
     <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
-    <div className="card">
-      <form className="toolbar" onSubmit={event => { event.preventDefault(); void load(); }}>
-        <div className="segmented">{[['PENDING', 'Pending'], ['APPROVED', 'Approved'], ['REJECTED', 'Rejected'], ['', 'All']].map(([value, label]) => <button type="button" key={label} className={status === value ? 'active' : ''} onClick={() => setStatus(value)}>{label}</button>)}</div>
-        <label className="grow">Search<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee ID or name" /></label>
-        <div className="toolbar-buttons"><button type="submit" className="small">Search</button></div>
-      </form>
-      <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-        {loading ? <tr><td colSpan={7}>Loading…</td></tr> : leaves.length ? leaves.map(leave => <tr key={leave._id}>
-          <td data-label="Employee"><strong>{leave.employeeName}</strong><br /><small className="muted">{leave.employeeId}</small></td>
-          <td data-label="Type">{TYPE_LABELS[leave.leaveType] ?? leave.leaveType} leave{paidLabel(leave) && <> {paidLabel(leave)}</>}</td>
-          <td data-label="Dates">{formatDate(leave.startDate, { weekday: false })}{leave.endDate !== leave.startDate ? ` – ${formatDate(leave.endDate, { weekday: false })}` : ''}</td>
-          <td data-label="Days">{leave.days}</td>
-          <td data-label="Reason" className="cell-wide">{leave.reason || '--'}</td>
-          <td data-label="Status" className="cell-badge"><span className={`tag ${statusTone[leave.status] ?? ''}`}>{leave.status}</span></td>
-          <td data-label="Actions"><div className="row-actions">
-            {leave.status === 'PENDING' && <><button className="small primary" disabled={!!busyAction} onClick={() => void decide(leave, 'APPROVED')}>{busyAction === `${leave._id}:APPROVED` ? 'Approving…' : 'Approve'}</button><button className="small" disabled={!!busyAction} onClick={() => void decide(leave, 'REJECTED')}>{busyAction === `${leave._id}:REJECTED` ? 'Rejecting…' : 'Reject'}</button></>}
-            <button className="small danger" disabled={!!busyAction} onClick={() => remove(leave)}>Delete</button>
-          </div></td>
-        </tr>) : <tr><td colSpan={7}>No leave records{status ? ` with status ${status.toLowerCase()}` : ''}.</td></tr>}
-      </tbody></table></div>
+    <div className="leave-tabs" role="tablist" aria-label="Leave">
+      <button type="button" role="tab" aria-selected={tab === 'requests'} className={tab === 'requests' ? 'active' : ''} onClick={() => setTab('requests')}>Requests{counts.PENDING > 0 && <span className="tab-count" aria-label={`${counts.PENDING} pending`}>{counts.PENDING}</span>}</button>
+      <button type="button" role="tab" aria-selected={tab === 'balances'} className={tab === 'balances' ? 'active' : ''} onClick={() => setTab('balances')}>Paid leave balance</button>
     </div>
-    <div className="card">
+    {tab === 'requests' ? <div className="card">
+      <div className="leave-filters">
+        <div className="segmented status-tabs">{STATUS_TABS.map(([value, label]) => {
+          const count = value ? counts[value] : counts.PENDING + counts.APPROVED + counts.REJECTED;
+          return <button type="button" key={label} className={status === value ? 'active' : ''} onClick={() => setStatus(value)}>{label}<span className="seg-count">{count}</span></button>;
+        })}</div>
+        <input type="search" className="leave-search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search employee name or ID" aria-label="Search employee" />
+      </div>
+      {loading ? <p className="muted">Loading…</p> : leaves.length ? <>
+        <p className="muted list-count">{paging.total} {status ? STATUS_LABEL[status].toLowerCase() : ''} request{paging.total === 1 ? '' : 's'}{search.trim() ? ` for "${search.trim()}"` : ''}{status === 'PENDING' ? ' · soonest first' : ''}</p>
+        <ul className="leave-list">{leaves.map(leave => <li key={leave._id} className={`leave-item status-${String(leave.status).toLowerCase()}`}>
+          <div className="leave-item-head">
+            <div className="leave-who"><strong>{leave.employeeName}</strong><small className="muted">{leave.employeeId}</small></div>
+            <span className={`tag ${statusTone[leave.status] ?? ''}`}>{STATUS_LABEL[leave.status] ?? leave.status}</span>
+          </div>
+          <div className="leave-facts">
+            <span className="leave-dates">{formatDate(leave.startDate, { weekday: false })}{leave.endDate !== leave.startDate ? ` – ${formatDate(leave.endDate, { weekday: false })}` : ''}</span>
+            <span>{dayCount(leave.days)}</span>
+            <span>{TYPE_LABELS[leave.leaveType] ?? leave.leaveType} leave{paidLabel(leave) && <> {paidLabel(leave)}</>}</span>
+          </div>
+          <Reason text={leave.reason} />
+          <div className="row-actions">
+            {leave.status === 'PENDING' && <><button className="small primary" disabled={!!busyAction} onClick={() => void decide(leave, 'APPROVED')}>{busyAction === `${leave._id}:APPROVED` ? 'Approving…' : 'Approve'}</button><button className="small" disabled={!!busyAction} onClick={() => void decide(leave, 'REJECTED')}>{busyAction === `${leave._id}:REJECTED` ? 'Rejecting…' : 'Reject'}</button></>}
+            <button className="small danger ghost-danger" disabled={!!busyAction} onClick={() => remove(leave)}>Delete</button>
+          </div>
+        </li>)}</ul>
+        {paging.page < paging.pages && <div className="show-more"><button type="button" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Loading…' : `Show ${Math.min(PAGE_SIZE, paging.total - leaves.length)} more`}</button><small className="muted">Showing {leaves.length} of {paging.total}</small></div>}
+      </> : <div className="empty-state"><strong>{search.trim() ? `No requests for "${search.trim()}"` : status === 'PENDING' ? 'No pending requests' : 'No leave records'}</strong><span className="muted">{status === 'PENDING' && !search.trim() ? 'New requests from employees will show here.' : 'Try another status or search.'}</span></div>}
+    </div>
+    : <div className="card">
       <div className="balance-head">
-        <div><h2>Paid leave balance</h2><p className="muted">1 paid day earned each month · unused days carry forward · extra leave is LOP</p></div>
+        <p className="muted balance-policy">1 paid day earned each month · unused days carry forward · extra leave is LOP</p>
         <label>Month<MonthPicker label="Month" value={balanceMonth} onChange={setBalanceMonth} /></label>
-        <label className="balance-search">Search<input type="search" value={balanceSearch} onChange={event => setBalanceSearch(event.target.value)} placeholder="Employee name or ID" /></label>
+        <label className="balance-search">Search<input type="search" value={balanceSearch} onChange={event => setBalanceSearch(event.target.value)} placeholder="Name or ID" /></label>
       </div>
       {!balances ? <p className="muted">Loading…</p>
         : balances.month < balances.policyStartMonth ? <p className="muted">The paid leave limit starts in {formatMonth(balances.policyStartMonth)}. Before that, all leave except "Unpaid" was paid.</p>
         : (() => {
           const query = balanceSearch.trim().toLowerCase();
-          const shown = balances.rows.filter(row => !query || `${row.employeeId} ${row.name}`.toLowerCase().includes(query));
-          return shown.length ? <><p className="muted balance-count">{query ? `${shown.length} of ${balances.rows.length} employees` : `${balances.rows.length} employees`}</p><ul className="balance-list">{shown.map(row => <li key={row.employeeId}>
-            <div className="balance-who"><strong>{row.name}</strong><span className="muted">{row.employeeId}{row.opening !== null ? ` · ${dayCount(row.opening)} available` : ''}</span></div>
-            <div className="balance-tags">
-              {!!row.paid && <span className="tag tag-good">{row.paid} taken</span>}
-              {!!row.unpaid && <span className="tag tag-bad">{row.unpaid} LOP</span>}
-              {!!row.pendingPaid && <span className="tag tag-warn">{row.pendingPaid} requested</span>}
-            </div>
-            <div className="balance-left"><strong className={row.closing === 0 ? 'muted' : ''}>{row.closing ?? '--'}</strong><span className="muted">left</span></div>
-          </li>)}</ul></> : <p className="muted">No employees match "{balanceSearch.trim()}".</p>;
+          const matches = (row: Balances['rows'][number], filter: BalanceFilter) => filter === 'LOP' ? !!row.unpaid : filter === 'REQUESTED' ? !!row.pendingPaid : filter === 'NONE_LEFT' ? row.closing === 0 : filter === 'ADJUSTED' ? !!row.adjusted : true;
+          const searched = balances.rows.filter(row => !query || `${row.employeeId} ${row.name}`.toLowerCase().includes(query));
+          const shown = searched.filter(row => matches(row, balanceFilter));
+          return <>
+            <div className="chip-row" role="group" aria-label="Show">{BALANCE_FILTERS.map(([value, label]) => {
+              const count = searched.filter(row => matches(row, value)).length;
+              return (value === '' || count > 0 || balanceFilter === value) && <button type="button" key={label} className={`chip${balanceFilter === value ? ' active' : ''}`} aria-pressed={balanceFilter === value} onClick={() => setBalanceFilter(value)}>{label} <span>{count}</span></button>;
+            })}</div>
+            {shown.length ? <><ul className="balance-list">{shown.slice(0, balanceShown).map(row => <li key={row.employeeId}>
+              <div className="balance-who"><strong>{row.name}</strong><span className="muted">{row.employeeId}{row.opening !== null ? ` · ${dayCount(row.opening)} available` : ''}</span></div>
+              <div className="balance-tags">
+                {!!row.paid && <span className="tag tag-good">{row.paid} taken</span>}
+                {!!row.unpaid && <span className="tag tag-bad">{row.unpaid} LOP</span>}
+                {!!row.pendingPaid && <span className="tag tag-warn">{row.pendingPaid} requested</span>}
+                {!!row.adjusted && <span className="tag" title="Changed by an admin this month">{row.adjusted > 0 ? '+' : ''}{row.adjusted} adjusted</span>}
+              </div>
+              <div className="balance-left"><strong className={row.closing === 0 ? 'muted' : ''}>{row.closing ?? '--'}</strong><span className="muted">left</span></div>
+              {row.closing !== null && balances.month <= businessMonth() && <button type="button" className="small ghost balance-edit" onClick={() => setEditingBalance(row)} aria-label={`Edit paid leave for ${row.name}`}>Edit</button>}
+            </li>)}</ul>
+            {shown.length > balanceShown && <div className="show-more"><button type="button" onClick={() => setBalanceShown(value => value + BALANCE_PAGE)}>Show {Math.min(BALANCE_PAGE, shown.length - balanceShown)} more</button><small className="muted">Showing {balanceShown} of {shown.length}</small></div>}
+            </> : <p className="muted">{query ? `No employees match "${balanceSearch.trim()}".` : 'No employees in this group.'}</p>}
+          </>;
         })()}
-    </div>
+    </div>}
+    {editingBalance && balances && <PaidLeaveEditor session={session} row={editingBalance} month={balances.month} onClose={() => setEditingBalance(null)} onSaved={text => { setEditingBalance(null); setMessage(text); void loadBalances(); }} />}
     {creating && <Modal title="Record leave" eyebrow="LEAVE" onClose={() => setCreating(false)}>
       <form className="form-grid" onSubmit={create}>
         <label className="span-all">Employee<SearchSelect label="Employee" value={form.employeeId} onChange={employeeId => setForm({ ...form, employeeId })} placeholder="Select employee" searchPlaceholder="Search name or ID" options={employeeOptions(employees)} required /></label>

@@ -5,6 +5,8 @@ import { api, getSession, sessionIdentity, subscribeToSession, updateSession, ty
 import { Shell, useCurrentPage } from './Shell';
 import { isInsideMobileApp } from './download';
 import { captureAnnouncementFromUrl } from './push';
+import { initTheme } from './theme';
+initTheme();
 captureAnnouncementFromUrl();
 import Login from './pages/Login';
 import ChangePasswordPage from './pages/ChangePassword';

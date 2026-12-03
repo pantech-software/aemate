@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { businessDate, businessMonth } from './dates';
+import { isSheetLayout, useScrollLock } from './scrollLock';
 
 /**
  * Date and month pickers that look the same in every browser, phone and the app.
@@ -67,6 +68,7 @@ export function DatePicker({ value, onChange, min, max, required, label, placeho
 }) {
   const today = businessDate();
   const [open, setOpen] = useState(false);
+  useScrollLock(open && isSheetLayout());
   const [view, setView] = useState<'days' | 'months'>('days');
   const initial = validDate(value) ? value : validDate(rangeStart) ? rangeStart! : today;
   const [cursor, setCursor] = useState(initial); // focused day
@@ -132,6 +134,7 @@ export function MonthPicker({ value, onChange, min, max, required, label, placeh
   value: string; onChange: (value: string) => void; min?: string; max?: string; required?: boolean; label?: string; placeholder?: string; id?: string; clearable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  useScrollLock(open && isSheetLayout());
   const [year, setYear] = useState(() => Number((validMonth(value) ? value : businessMonth()).slice(0, 4)));
   useEffect(() => { if (open) setYear(Number((validMonth(value) ? value : businessMonth()).slice(0, 4))); }, [open]);
   const thisMonth = businessMonth();

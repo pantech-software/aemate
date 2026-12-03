@@ -125,6 +125,7 @@ describe('employee month view', () => {
     vi.spyOn(Attendance, 'findOne').mockImplementation((() => query({ date: '2026-01-05' })) as any);
     vi.spyOn(mongoose.model('Leave'), 'find').mockImplementation((() => query([])) as any);
     vi.spyOn(mongoose.model('Holiday'), 'find').mockImplementation((() => query([])) as any);
+    vi.spyOn(mongoose.model('PaidLeaveAdjustment'), 'find').mockImplementation((() => query([])) as any);
     const result = await call(server.url, `/api/employee/attendance/month?month=${month}`, { token: token(), ip });
     expect(result.status).toBe(200);
     // Days up to yesterday always appear; today appears only once it has a punch (or is a day off).

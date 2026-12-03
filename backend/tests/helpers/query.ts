@@ -8,6 +8,8 @@ export function query<T>(value: T | Promise<T>) {
     lean: () => chain,
     collation: () => chain,
     sort: () => chain,
+    limit: () => chain,
+    skip: () => chain,
     populate: () => chain,
     then: (onFulfilled?: any, onRejected?: any) => promise.then(onFulfilled, onRejected),
     catch: (onRejected?: any) => promise.catch(onRejected)

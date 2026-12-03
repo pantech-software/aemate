@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isSheetLayout, useScrollLock } from './scrollLock';
 
 export type SelectOption = { value: string; label: string; hint?: string; disabled?: boolean };
 
@@ -12,6 +13,8 @@ export function SearchSelect({ value, onChange, options, placeholder = 'Selectâ€
   // Short lists (status, type) don't need a search box.
   const searchable = options.length > 7;
   const [open, setOpen] = useState(false);
+  // On phones the list opens as a sheet over the page: keep the page still behind it.
+  useScrollLock(open && isSheetLayout());
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const root = useRef<HTMLDivElement>(null);

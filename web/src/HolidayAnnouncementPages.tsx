@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { DatePicker, DateTimePicker } from './DatePicker';
+import { DatePicker } from './DatePicker';
 import { SearchSelect } from './SearchSelect';
 import type { Session } from './session';
 import { businessDate, formatDate, formatDateTime, istInputToIso, isoToIstInput } from './dates';
@@ -84,6 +84,22 @@ export function EmployeeHolidayPage({ session, api }: Props) {
 
 // ---- employee: announcements ----------------------------------------------
 
+// Announcements are scheduled by date (India time). A later "Show from" date goes out at 9:00 am that day, so the
+// phone notification arrives at the start of the working day; today (or empty) means as soon as it is published.
+// "Hide after" keeps it up until the end of that day.
+const SHOW_TIME = '09:00';
+function scheduleTimes(showFrom?: string, hideAfter?: string) {
+  return {
+    publishAt: showFrom && showFrom > businessDate() ? istInputToIso(`${showFrom}T${SHOW_TIME}`) : undefined,
+    expiresAt: hideAfter ? istInputToIso(`${hideAfter}T23:59`) : undefined
+  };
+}
+function scheduleHint(showFrom?: string, hideAfter?: string) {
+  const start = showFrom && showFrom > businessDate() ? `Goes out on ${formatDate(showFrom)} at 9:00 am` : 'Goes out as soon as you publish';
+  const end = hideAfter ? `, and is shown until the end of ${formatDate(hideAfter)}.` : ', and stays until you archive it.';
+  return start + end;
+}
+
 export function EmployeeAnnouncementPage({ session, api }: Props) {
   const [items, setItems] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -138,7 +154,7 @@ export function EmployeeAnnouncementPage({ session, api }: Props) {
       <div className="notice-view">
         <div className="notice-meta">
           <span title={formatDateTime(selected.publishAt ?? selected.createdAt)}><ClockIcon />Posted {relativeDate(selected.publishAt ?? selected.createdAt).replace(/^(Today|Yesterday)/, match => match.toLowerCase())}</span>
-          {selected.expiresAt && <span><CalendarIcon />Until {formatDateTime(selected.expiresAt)}</span>}
+          {selected.expiresAt && <span><CalendarIcon />Until {formatDate(isoToIstInput(selected.expiresAt).slice(0, 10), { weekday: false })}</span>}
         </div>
         <div className="notice-body">{selected.body}</div>
         <button className="primary notice-done" onClick={() => setSelected(null)}>Done</button>
@@ -280,10 +296,12 @@ export function AdminAnnouncementPage({ session, api }: Props) {
     if (!editing.title?.trim() || !editing.body?.trim()) return setError('Add a title and a message.');
     setSaving(true);
     try {
-      const body = JSON.stringify({ title: editing.title.trim(), body: editing.body.trim(), publishAt: istInputToIso(editing.publishAt), expiresAt: istInputToIso(editing.expiresAt), officeIds: [], departments: [], targetRoles: ['EMPLOYEE'], status: 'DRAFT' });
+      const { publishAt, expiresAt } = scheduleTimes(editing.publishAt, editing.expiresAt);
+      if (publishAt && expiresAt && expiresAt <= publishAt) return setError('“Hide after” must be on or after “Show from”.');
+      const body = JSON.stringify({ title: editing.title.trim(), body: editing.body.trim(), publishAt, expiresAt, officeIds: [], departments: [], targetRoles: ['EMPLOYEE'], status: 'DRAFT' });
       const saved = await api(editing._id ? `/admin/announcements/${editing._id}` : '/admin/announcements', { method: editing._id ? 'PATCH' : 'POST', body }, session);
       if (publishNow) await api(`/admin/announcements/${saved._id ?? editing._id}/publish`, { method: 'POST' }, session);
-      setMessage(publishNow ? 'Announcement published. Employees can see it now.' : 'Draft saved.');
+      setMessage(!publishNow ? 'Draft saved.' : publishAt ? `Announcement scheduled: employees will see it on ${formatDate(editing.publishAt)} at 9:00 am.` : 'Announcement published. Employees can see it now.');
       setEditing(null); await load();
     } catch (e) { setError((e as Error).message); } finally { setSaving(false); }
   };
@@ -304,13 +322,13 @@ export function AdminAnnouncementPage({ session, api }: Props) {
         <div className="announcement-text">
           <strong>{item.title}</strong>
           <span className="muted">{item.body.length > 160 ? `${item.body.slice(0, 160)}…` : item.body}</span>
-          <small className="muted">{item.status === 'DRAFT' ? (item.publishAt ? `Scheduled for ${formatDateTime(item.publishAt)}` : `Created ${formatDateTime(item.createdAt)}`) : `Published ${formatDateTime(item.publishAt)}`}{item.expiresAt ? ` · expires ${formatDateTime(item.expiresAt)}` : ''}</small>
+          <small className="muted">{item.status === 'DRAFT' ? (item.publishAt ? `Scheduled for ${formatDateTime(item.publishAt)}` : `Created ${formatDateTime(item.createdAt)}`) : `Published ${formatDateTime(item.publishAt)}`}{item.expiresAt ? ` · shown until ${formatDate(isoToIstInput(item.expiresAt).slice(0, 10))}` : ''}</small>
           {item.status === 'PUBLISHED' && <PushOutcome item={item} />}
         </div>
         <div className="announcement-side">
           {statusTag(item.status === 'PUBLISHED' && item.expiresAt && new Date(item.expiresAt) <= new Date() ? 'EXPIRED' : item.status)}
           <span className="row-actions">
-            {item.status === 'DRAFT' && <><button className="small" onClick={() => setEditing({ ...item, publishAt: isoToIstInput(item.publishAt), expiresAt: isoToIstInput(item.expiresAt) })}>Edit</button><button className="small primary" onClick={() => void action(item, 'publish')}>Publish</button></>}
+            {item.status === 'DRAFT' && <><button className="small" onClick={() => setEditing({ ...item, publishAt: isoToIstInput(item.publishAt).slice(0, 10), expiresAt: isoToIstInput(item.expiresAt).slice(0, 10) })}>Edit</button><button className="small primary" onClick={() => void action(item, 'publish')}>Publish</button></>}
             {item.status === 'PUBLISHED' && <button className="small danger" onClick={() => void action(item, 'archive')}>Archive</button>}
           </span>
         </div>
@@ -323,9 +341,9 @@ export function AdminAnnouncementPage({ session, api }: Props) {
         <label className="span-all">Title<input required value={editing.title} onChange={event => set({ title: event.target.value })} placeholder="Office closed on Friday" /></label>
         <label className="span-all">Message<textarea required rows={6} value={editing.body} onChange={event => set({ body: event.target.value })} /></label>
         {(shouting(editing.title) || shouting(editing.body)) && <p className="span-all warn-text notice-caps">This is written in capital letters, which is harder to read on a phone. Normal sentence case works best.</p>}
-        <label>Show from (optional)<DateTimePicker label="Show from" value={editing.publishAt ?? ''} onChange={value => set({ publishAt: value })} /></label>
-        <label>Hide after (optional)<DateTimePicker label="Hide after" defaultTime="18:30" min={editing.publishAt ? editing.publishAt.slice(0, 10) : undefined} value={editing.expiresAt ?? ''} onChange={value => set({ expiresAt: value })} /></label>
-        <p className="hint span-all">Times are India time. Leave “Show from” empty to show it as soon as it is published.</p>
+        <label>Show from (optional)<DatePicker label="Show from" min={businessDate()} value={editing.publishAt ?? ''} onChange={value => set({ publishAt: value, expiresAt: editing.expiresAt && value && editing.expiresAt < value ? '' : editing.expiresAt })} /></label>
+        <label>Hide after (optional)<DatePicker label="Hide after" min={editing.publishAt || businessDate()} value={editing.expiresAt ?? ''} onChange={value => set({ expiresAt: value })} /></label>
+        <p className="hint span-all">{scheduleHint(editing.publishAt, editing.expiresAt)}</p>
         <div className="form-actions span-all">
           <button type="button" onClick={() => setEditing(null)}>Cancel</button>
           <button type="button" onClick={() => void save(false)} disabled={saving}>Save draft</button>

@@ -2,11 +2,8 @@ import mongoose, { Schema } from 'mongoose';
 
 const base = { timestamps: true, versionKey: false as const };
 export const User = mongoose.model('User', new Schema({ loginId: { type: String, unique: true, index: true, required: true }, passwordHash: { type: String, required: true }, role: { type: String, enum: ['SUPER_ADMIN','ADMIN','EMPLOYEE'], required: true }, employeeId: { type: String, unique: true, sparse: true }, status: { type: String, enum: ['ACTIVE','DISABLED'], default: 'ACTIVE' }, mustChangePassword: { type: Boolean, default: true }, passwordVersion: { type: Number, default: 2 }, tokenVersion: { type: Number, default: 0 }, lastLoginAt: Date, passwordChangedAt: Date }, base));
-export const Employee = mongoose.model('Employee', new Schema({ employeeId: { type: String, unique: true, index: true, required: true }, name: { type: String, required: true }, email: String, phone: String, department: String, designation: String, joiningDate: Date, leavingDate: Date, officeId: { type: Schema.Types.ObjectId, ref: 'Office' }, shiftId: { type: Schema.Types.ObjectId, ref: 'Shift' }, faceVerificationStatus: { type: String, enum: ['NOT_REGISTERED','REGISTERED'], default: 'NOT_REGISTERED' }, status: { type: String, enum: ['ACTIVE','DISABLED'], default: 'ACTIVE' } }, base).index({ status: 1 }));
-export const FaceProfile = mongoose.model('FaceProfile', new Schema({ employeeId: { type: String, unique: true, index: true, required: true }, provider: { type: String, required: true }, embeddingCiphertext: { type: Buffer, required: false, select: false }, embeddingIv: { type: Buffer, required: false, select: false }, embeddingTag: { type: Buffer, required: false, select: false }, embeddingKeyVersion: String, modelVersion: String, livenessModelVersion: String, providerReferenceId: String, providerFaceId: String, status: { type: String, enum: ['ACTIVE','INACTIVE'], default: 'ACTIVE' } }, base));
-export const BiometricAttempt = mongoose.model('BiometricAttempt', new Schema({ employeeId: { type: String, required: true, index: true }, type: { type: String, enum: ['FACE_REGISTRATION','PUNCH_IN','PUNCH_OUT'], required: true }, sessionId: { type: String, unique: true, required: true }, status: { type: String, enum: ['CREATED','SUCCEEDED','FAILED','EXPIRED','USED'], default: 'CREATED' }, latitude: Number, longitude: Number, accuracy: Number, distanceFromOffice: Number, officeId: Schema.Types.ObjectId, faceVerified: Boolean, livenessVerified: Boolean, confidence: Number, similarity: Number, verificationId: String, modelVersion: String, livenessModelVersion: String, frameCount: Number, errorCode: String, completedAt: Date, usedAt: Date }, base));
+export const Employee = mongoose.model('Employee', new Schema({ employeeId: { type: String, unique: true, index: true, required: true }, name: { type: String, required: true }, email: String, phone: String, department: String, designation: String, joiningDate: Date, leavingDate: Date, officeId: { type: Schema.Types.ObjectId, ref: 'Office' }, faceVerificationStatus: { type: String, enum: ['NOT_REGISTERED','REGISTERED'], default: 'NOT_REGISTERED' }, status: { type: String, enum: ['ACTIVE','DISABLED'], default: 'ACTIVE' } }, base).index({ status: 1 }));
 export const Office = mongoose.model('Office', new Schema({ name: { type: String, required: true }, locationLabel: { type: String, required: true }, latitude: { type: Number, required: true }, longitude: { type: Number, required: true }, radiusMeters: { type: Number, required: true }, maxGpsAccuracyMeters: { type: Number, required: true, default: 100 }, laptopMaxGpsAccuracyMeters: { type: Number, default: 500 }, status: { type: String, enum: ['ACTIVE','INACTIVE'], default: 'ACTIVE' } }, base));
-export const Shift = mongoose.model('Shift', new Schema({ name: String, startTime: String, endTime: String, gracePeriodMinutes: Number, minimumWorkingMinutes: Number }, base));
 export const Attendance = mongoose.model('Attendance', new Schema({ employeeId: { type: String, required: true }, date: { type: String, required: true }, punchIn: Schema.Types.Mixed, punchOut: Schema.Types.Mixed, totalWorkingMinutes: Number, status: { type: String, enum: ['PRESENT','ABSENT','LATE','EARLY_LEAVE','HALF_DAY','ON_LEAVE','INCOMPLETE'] }, manuallyAdjusted: { type: Boolean, default: false }, statusOverridden: { type: Boolean, default: false }, lastAdjustedBy: String, lastAdjustedAt: Date }, base).index({ employeeId: 1, date: 1 }, { unique: true }).index({ date: 1, status: 1 }));
 export const Leave = mongoose.model('Leave', new Schema({ employeeId: { type: String, required: true, index: true }, employeeName: { type: String, required: true }, leaveType: { type: String, enum: ['CASUAL', 'SICK', 'EARNED', 'UNPAID', 'OTHER'], required: true }, startDate: { type: String, required: true }, endDate: { type: String, required: true }, days: { type: Number, required: true }, reason: String, usePaidLeave: Boolean, status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' } }, base).index({ startDate: 1, endDate: 1 }).index({ employeeId: 1, status: 1, startDate: 1 }).index({ status: 1 }));
 export const AttendanceEvent = mongoose.model('AttendanceEvent', new Schema({ employeeId: String, type: { type: String, enum: ['PUNCH_IN','PUNCH_OUT'] }, timestamp: Date, payload: Schema.Types.Mixed, verificationId: String }, base).index({ employeeId: 1, timestamp: -1 }));
@@ -56,6 +53,9 @@ export const EodReport = mongoose.model('EodReport', new Schema({
   reportContent: { type: String, required: true },
   status: { type: String, enum: ['DRAFT', 'SUBMITTED'], default: 'DRAFT', index: true },
   submittedAt: Date,
+  // Last change after the report was submitted (same-day edit by the employee, or by an admin).
+  editedAt: Date,
+  editedBy: String,
   source: { type: String, enum: ['portal', 'whatsapp_migration'], default: 'portal', index: true },
   sourceMessageTimestamp: Date,
   sourceSenderName: String,
@@ -91,3 +91,13 @@ export const PushDevice = mongoose.model('PushDevice', new Schema({
   subscription: Schema.Types.Mixed,
   userAgent: String
 }, base));
+
+// An admin's correction to an employee's paid leave balance (e.g. days built up before this system), added in `month`
+// and carried forward like earned days. Negative values remove days.
+export const PaidLeaveAdjustment = mongoose.model('PaidLeaveAdjustment', new Schema({
+  employeeId: { type: String, required: true },
+  month: { type: String, required: true },
+  days: { type: Number, required: true },
+  reason: { type: String, required: true, trim: true },
+  createdBy: String
+}, base).index({ employeeId: 1, month: 1 }));

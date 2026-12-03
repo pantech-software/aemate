@@ -26,7 +26,7 @@ export type MonthlyAttendanceInput = {
   asOf?: string;
 };
 
-export type PaidLeaveMonth = { opening: number; paid: number; unpaid: number; closing: number };
+export type PaidLeaveMonth = { opening: number; paid: number; unpaid: number; closing: number; adjusted?: number };
 
 const PRESENT_STATUSES = new Set(['PRESENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY']);
 const WORKING_STATUSES = new Set(['PRESENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY', 'INCOMPLETE', 'ABSENT', 'ON_LEAVE']);
@@ -154,17 +154,20 @@ export function nextMonth(month: string) {
  * Approved leave (any type except UNPAID) and ON_LEAVE attendance use the balance, earliest first,
  * counting leave booked for later in the month. Leave beyond the balance is unpaid (LOP).
  */
-export function paidLeaveLedger(input: { employees: MonthlyEmployee[]; leaves: any[]; holidays: any[]; attendance: any[]; startMonth: string; endMonth: string }) {
+export function paidLeaveLedger(input: { employees: MonthlyEmployee[]; leaves: any[]; holidays: any[]; attendance: any[]; startMonth: string; endMonth: string; adjustments?: Array<{ employeeId: string; month: string; days: number }> }) {
   const ledger = new Map<string, Map<string, PaidLeaveMonth>>();
   const balance = new Map<string, number>();
   for (let month = input.startMonth; month <= input.endMonth; month = nextMonth(month)) {
     const { start, end } = monthBounds(month);
     const employed = input.employees.filter(employee => { const joined = dateOnly(employee.joiningDate); const left = dateOnly(employee.leavingDate); return (!joined || joined <= end) && (!left || left >= start); });
-    const opening = new Map(employed.map(employee => [employee.employeeId, (balance.get(employee.employeeId) ?? 0) + 1]));
+    // Admin adjustments made for this month (days added or removed).
+    const adjusted = new Map<string, number>();
+    for (const item of input.adjustments ?? []) if (item.month === month) adjusted.set(item.employeeId, (adjusted.get(item.employeeId) ?? 0) + Number(item.days));
+    const opening = new Map(employed.map(employee => [employee.employeeId, Math.max(0, (balance.get(employee.employeeId) ?? 0) + 1 + (adjusted.get(employee.employeeId) ?? 0))]));
     const report = buildMonthlyAttendance({ month, employees: employed, attendance: input.attendance.filter(row => row.date >= start && row.date <= end), leaves: input.leaves, holidays: input.holidays, paidLeaveOpening: opening, asOf: end });
     const months = new Map<string, PaidLeaveMonth>();
     for (const summary of report.summaries) {
-      months.set(summary.employeeId, { opening: summary.paidLeaveOpening, paid: summary.paidLeave, unpaid: summary.unpaidLeave, closing: summary.paidLeaveBalance });
+      months.set(summary.employeeId, { opening: summary.paidLeaveOpening, paid: summary.paidLeave, unpaid: summary.unpaidLeave, closing: summary.paidLeaveBalance, ...(adjusted.get(summary.employeeId) ? { adjusted: adjusted.get(summary.employeeId) } : {}) });
       balance.set(summary.employeeId, summary.paidLeaveBalance);
     }
     ledger.set(month, months);

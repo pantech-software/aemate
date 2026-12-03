@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
-import type { Session } from './session';
+import { ApiError, type Session } from './session';
 import { businessDate, businessMonth, formatDate, formatDateTime, formatMonth, periodRange, PERIOD_OPTIONS, type Period } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
@@ -33,6 +33,9 @@ export default function EodReportsPage({ session, api, employee = false }: Props
   const [draft, setDraft] = useState<Draft>(blank);
   const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState<any>(null);
+  // The chosen day already has a submitted report (from the server's answer, or seen in the list below).
+  const [conflict, setConflict] = useState<{ reportId: string; reportDate: string; editableToday: boolean } | null>(null);
+  const [replacing, setReplacing] = useState(false);
   const editor = useRef<HTMLDivElement>(null);
 
   const search = useDebounced(filters.search);
@@ -69,8 +72,28 @@ export default function EodReportsPage({ session, api, employee = false }: Props
       if (draft.id) await api(`/eod-reports/${draft.id}`, { method: 'PATCH', body }, session);
       else await api('/employee/eod-reports', { method: 'POST', body }, session);
       setMessage(status === 'SUBMITTED' ? 'Report submitted.' : 'Draft saved. You can finish it later.');
-      setDraft(blank()); await load();
-    } catch (e) { setError((e as Error).message); } finally { setSaving(false); }
+      setDraft(blank()); setConflict(null); await load();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'EOD_ALREADY_SUBMITTED') setConflict({ reportId: e.body.reportId, reportDate: e.body.reportDate, editableToday: !!e.body.editableToday });
+      else setError((e as Error).message);
+    } finally { setSaving(false); }
+  };
+  const sameDay = !draft.id ? rows.find(report => report.reportDate === draft.reportDate && report.status === 'SUBMITTED') : undefined;
+  const dayTaken = conflict && conflict.reportDate === draft.reportDate ? conflict : sameDay ? { reportId: sameDay.id, reportDate: sameDay.reportDate, editableToday: !!sameDay.editableToday } : null;
+  const openExisting = async () => {
+    if (!dayTaken) return;
+    try { setViewing(await api(`/eod-reports/${dayTaken.reportId}`, {}, session)); } catch (e) { setError((e as Error).message); }
+  };
+  // Put what was just written in place of the day's submitted report (only while it can still be edited).
+  const replaceExisting = async () => {
+    if (!dayTaken || !draft.reportContent.trim()) return;
+    if (!await confirmDialog({ title: 'Replace your submitted report?', message: `Your report for ${formatDate(dayTaken.reportDate)} will be replaced with what you have written here.`, confirmLabel: 'Replace report' })) return;
+    setReplacing(true); setError('');
+    try {
+      await api(`/eod-reports/${dayTaken.reportId}`, { method: 'PATCH', body: JSON.stringify({ title: draft.title, reportContent: draft.reportContent }) }, session);
+      setMessage(`Report for ${formatDate(dayTaken.reportDate, { weekday: false })} updated. You can still change it until 11:59 pm today.`);
+      setDraft(blank()); setConflict(null); await load();
+    } catch (e) { setError((e as Error).message); } finally { setReplacing(false); }
   };
 
   const remove = async (report: any) => {
@@ -90,9 +113,17 @@ export default function EodReportsPage({ session, api, employee = false }: Props
         <label>Title (optional)<input value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} placeholder="Daily outreach and applications" maxLength={160} /></label>
         <label className="span-all">Work summary<textarea rows={10} value={draft.reportContent} onChange={event => setDraft({ ...draft, reportContent: event.target.value })} placeholder={'Agents reached: 41\nProposals sent: 13\n\nOther work:\n- Followed up on pending applications'} /></label>
       </div>
+      {dayTaken && <Notice kind="warning" title={`You already submitted a report for ${formatDate(dayTaken.reportDate, { weekday: false })}`}
+        actions={<>
+          {dayTaken.editableToday && <button type="button" className="small primary" disabled={replacing || !draft.reportContent.trim()} onClick={() => void replaceExisting()}>{replacing ? 'Replacing…' : 'Replace with this text'}</button>}
+          <button type="button" className="small" onClick={() => void openExisting()}>View that report</button>
+          <button type="button" className="small ghost" onClick={() => { setConflict(null); setDraft({ ...draft, reportDate: '' }); }}>Choose another date</button>
+        </>}>
+        {dayTaken.editableToday ? 'There is one report per day. You can still change it until 11:59 pm today.' : 'There is one report per day, and this one can no longer be changed. Ask an admin if something needs fixing.'}
+      </Notice>}
       <div className="form-actions">
-        <button onClick={() => void save('DRAFT')} disabled={saving}>Save draft</button>
-        <button className="primary" onClick={() => void save('SUBMITTED')} disabled={saving || !draft.reportContent.trim()}>{saving ? 'Saving…' : 'Submit report'}</button>
+        <button onClick={() => void save('DRAFT')} disabled={saving || !!dayTaken}>Save draft</button>
+        <button className="primary" onClick={() => void save('SUBMITTED')} disabled={saving || !draft.reportContent.trim() || !draft.reportDate || !!dayTaken}>{saving ? 'Saving…' : 'Submit report'}</button>
       </div>
     </div>}
 
@@ -115,17 +146,20 @@ export default function EodReportsPage({ session, api, employee = false }: Props
           </span>
           {report.title && <span className="report-title">{report.title}</span>}
           <span className="muted report-snippet">{report.reportContent || '(empty draft)'}</span>
-          <small className="muted">{!employee && `${report.employeeId} · `}{report.submittedAt ? `Submitted ${formatDateTime(report.submittedAt)}` : 'Not submitted yet'}{report.source === 'whatsapp_migration' ? ' · imported from WhatsApp' : ''}</small>
+          <small className="muted">{!employee && `${report.employeeId} · `}{report.submittedAt ? `Submitted ${formatDateTime(report.submittedAt)}` : 'Not submitted yet'}{report.editedAt ? ` · edited ${formatDateTime(report.editedAt)}` : ''}{report.source === 'whatsapp_migration' ? ' · imported from WhatsApp' : ''}</small>
+          {employee && report.editableToday && <small className="report-editable">You can edit this until 11:59 pm today</small>}
         </button>
       </li>)}</ul> : <Empty>{employee ? 'No reports yet.' : 'No reports match these filters.'}</Empty>}
       {pages > 1 && <div className="pagination"><button className="small" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span className="muted">Page {page} of {pages}</span><button className="small" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div>}
     </div>
 
-    {viewing && <ReportModal report={viewing} admin={!employee} session={session} api={api} onClose={() => setViewing(null)} onDelete={() => void remove(viewing)} onSaved={async () => { setViewing(null); setMessage('Report updated.'); await load(); }} />}
+    {viewing && <ReportModal report={viewing} admin={!employee} session={session} api={api} onClose={() => setViewing(null)} onDelete={() => void remove(viewing)} onSaved={async () => { setViewing(null); setMessage(employee ? 'Report updated. You can still change it until 11:59 pm today.' : 'Report updated.'); await load(); }} />}
   </Shell>;
 }
 
 function ReportModal({ report, admin, session, api, onClose, onDelete, onSaved }: { report: any; admin: boolean; session: Session; api: Props['api']; onClose: () => void; onDelete: () => void; onSaved: () => Promise<void> }) {
+  // Admins can always edit; an employee only on the day the report was submitted (the server checks this too).
+  const canEdit = admin || !!report.editableToday;
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(report.title || '');
   const [content, setContent] = useState(report.reportContent || '');
@@ -133,6 +167,7 @@ function ReportModal({ report, admin, session, api, onClose, onDelete, onSaved }
   const [error, setError] = useState('');
   const save = async () => {
     setSaving(true); setError('');
+    if (!content.trim()) { setError('The work summary cannot be empty.'); setSaving(false); return; }
     try { await api(`/eod-reports/${report.id}`, { method: 'PATCH', body: JSON.stringify({ title, reportContent: content }) }, session); await onSaved(); }
     catch (e) { setError((e as Error).message); setSaving(false); }
   };
@@ -141,13 +176,15 @@ function ReportModal({ report, admin, session, api, onClose, onDelete, onSaved }
     {editing ? <div className="form-grid">
       <label className="span-all">Title<input value={title} onChange={event => setTitle(event.target.value)} maxLength={160} /></label>
       <label className="span-all">Work summary<textarea rows={14} value={content} onChange={event => setContent(event.target.value)} /></label>
+      {!admin && <p className="hint span-all">After today this report is locked. Only an admin can change it then.</p>}
       <div className="form-actions span-all"><button onClick={() => setEditing(false)}>Cancel</button><button className="primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
     </div> : <>
       <pre className="report-content">{report.reportContent || '(empty draft)'}</pre>
-      <p className="muted">{report.submittedAt ? `Submitted ${formatDateTime(report.submittedAt)}` : 'Draft'}</p>
+      <p className="muted">{report.submittedAt ? `Submitted ${formatDateTime(report.submittedAt)}` : 'Draft'}{report.editedAt ? ` · edited ${formatDateTime(report.editedAt)}${admin && report.editedBy ? ` by ${report.editedBy}` : ''}` : ''}</p>
+      {!admin && report.status === 'SUBMITTED' && <p className="hint">{report.editableToday ? 'You can edit this report until 11:59 pm today.' : report.source === 'whatsapp_migration' ? 'Imported from WhatsApp. Ask an admin if it needs a change.' : 'This report is locked. Ask an admin if it needs a change.'}</p>}
       <div className="form-actions">
         {admin && <button className="danger" onClick={onDelete}>Delete</button>}
-        {admin && <button onClick={() => setEditing(true)}>Edit</button>}
+        {canEdit && <button onClick={() => setEditing(true)}>Edit</button>}
         <button className="primary" onClick={onClose}>Close</button>
       </div>
     </>}

@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { clearSession, type Session } from './session';
 import { Logo } from './Logo';
 import { NotificationBell } from './NotificationBell';
+import { ThemeSwitch } from './ThemeSwitch';
+import { scrollAfterUnlock, useScrollLock } from './scrollLock';
 import { forgetPushDevice, syncPush } from './push';
 
 // Once per signed-in employee per page load: keep this device registered for notifications (asks nothing).
@@ -47,6 +49,7 @@ export function useCurrentPage() {
   return page;
 }
 
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join('') || '?';
 const roleLabel = (session: Session) => session.role === 'SUPER_ADMIN' ? 'Super admin' : session.role === 'ADMIN' ? 'Admin' : 'Employee';
 
 // Extra props (onLogout, onNavigate) are accepted for compatibility with pages
@@ -57,25 +60,19 @@ export function Shell({ title, session, children }: { title: string; session: Se
   const items = navFor(session);
   useEffect(() => { document.title = `${title} · AE Global Attendance`; }, [title]);
   useEffect(() => { setMenuOpen(false); }, [page]);
-  // While the mobile menu is open, the page behind it must not scroll (iOS ignores overflow:hidden alone,
-  // so the body is pinned at its scroll position and restored on close). Escape and widening to desktop close it.
+  // While the mobile menu is open, the page behind it does not scroll. Escape and widening to desktop close it.
+  useScrollLock(menuOpen);
   useEffect(() => {
     if (!menuOpen) return;
-    const scrollY = window.scrollY;
     const hashAtOpen = location.hash;
-    const body = document.body;
-    body.style.top = `-${scrollY}px`;
-    body.classList.add('menu-locked');
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
     const desktop = window.matchMedia('(min-width: 801px)');
     const onWide = () => { if (desktop.matches) setMenuOpen(false); };
     window.addEventListener('keydown', onKey);
     desktop.addEventListener('change', onWide);
     return () => {
-      body.classList.remove('menu-locked');
-      body.style.top = '';
       // Same page: back where the user was. A menu link to another page starts at the top.
-      window.scrollTo(0, location.hash === hashAtOpen ? scrollY : 0);
+      if (location.hash !== hashAtOpen) scrollAfterUnlock(0);
       window.removeEventListener('keydown', onKey);
       desktop.removeEventListener('change', onWide);
     };
@@ -97,13 +94,19 @@ export function Shell({ title, session, children }: { title: string; session: Se
       <div className="topbar-user">
         <span className="topbar-name">{who}<small>{roleLabel(session)}</small></span>
         {session.role === 'EMPLOYEE' && <NotificationBell session={session} />}
-        <button className="ghost small" onClick={signOut}>Sign out</button>
+        <ThemeSwitch />
       </div>
     </header>
     {menuOpen && <div className="nav-backdrop" onClick={() => setMenuOpen(false)} />}
     <nav id="primary-navigation" className={menuOpen ? 'sidebar open' : 'sidebar'} aria-label="Main">
       {items.map(item => <a key={item.page} href={`#${item.page}`} className={page === item.page ? 'active' : ''} aria-current={page === item.page ? 'page' : undefined}>{item.label}</a>)}
-      <button className="ghost sidebar-signout" onClick={signOut}>Sign out</button>
+      <div className="sidebar-account">
+        <span className="sidebar-avatar" aria-hidden="true">{initials(who)}</span>
+        <span className="sidebar-who"><strong>{who}</strong><small>{roleLabel(session)}{session.employeeId && session.name ? ` · ${session.employeeId}` : ''}</small></span>
+      </div>
+      <button className="sidebar-signout" onClick={signOut}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" /></svg>Sign out
+      </button>
     </nav>
     <main className="content">{children}</main>
     <ConfirmHost />
@@ -117,15 +120,53 @@ export function PageHeader({ eyebrow, title, subtitle, actions }: { eyebrow?: st
   </section>;
 }
 
-export function Notice({ kind = 'info', children, onClose }: { kind?: 'info' | 'success' | 'error' | 'warning'; children: React.ReactNode; onClose?: () => void }) {
+const NOTICE_ICONS: Record<string, JSX.Element> = {
+  success: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m8 12.5 2.6 2.6L16 9.6" /></svg>,
+  error: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7.5v5.5M12 16.4v.1" /></svg>,
+  warning: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 4.2 2.9 17.4A2 2 0 0 0 4.6 20.4h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 9.5v4M12 17v.1" /></svg>,
+  info: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg>
+};
+
+/**
+ * A message on the page, with an icon, an optional bold title and optional action buttons.
+ * Success messages that can be dismissed show as a toast at the bottom of the screen and close by themselves
+ * (longer messages stay longer; hovering or focusing them pauses the timer). Errors and warnings stay until closed,
+ * and are scrolled into view if they appear off-screen.
+ */
+export function Notice({ kind = 'info', title, actions, children, onClose }: { kind?: 'info' | 'success' | 'error' | 'warning'; title?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode; onClose?: () => void }) {
+  const toast = kind === 'success' && !!onClose && !actions;
+  const [paused, setPaused] = useState(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const box = useRef<HTMLDivElement>(null);
+  const text = typeof children === 'string' ? children : '';
+  useEffect(() => {
+    if (!toast || !children || paused) return;
+    const timer = window.setTimeout(() => closeRef.current?.(), Math.min(10000, 4000 + text.length * 40));
+    return () => window.clearTimeout(timer);
+  }, [toast, children, paused, text]);
+  useEffect(() => {
+    if (toast || !children || (kind !== 'error' && kind !== 'warning')) return;
+    const rect = box.current?.getBoundingClientRect();
+    if (rect && (rect.top < 64 || rect.bottom > window.innerHeight)) box.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [children, kind, toast]);
   if (!children) return null;
-  return <div className={`notice notice-${kind}`} role={kind === 'error' ? 'alert' : 'status'}>
-    <span>{children}</span>
-    {onClose && <button className="notice-close" aria-label="Dismiss" onClick={onClose}>×</button>}
+  const body = <div ref={box} className={`notice notice-${kind}${toast ? ' notice-toast' : ''}`} role={kind === 'error' ? 'alert' : 'status'} aria-live={kind === 'error' ? 'assertive' : 'polite'}
+    onMouseEnter={toast ? () => setPaused(true) : undefined} onMouseLeave={toast ? () => setPaused(false) : undefined}
+    onFocus={toast ? () => setPaused(true) : undefined} onBlur={toast ? () => setPaused(false) : undefined}>
+    <span className="alert-icon">{NOTICE_ICONS[kind]}</span>
+    <div className="alert-body">
+      {title && <strong className="alert-title">{title}</strong>}
+      <span className="alert-text">{children}</span>
+      {actions && <div className="alert-actions">{actions}</div>}
+    </div>
+    {onClose && <button type="button" className="notice-close" aria-label="Dismiss" onClick={onClose}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>}
   </div>;
+  return toast ? <div className="toast-host">{body}</div> : body;
 }
 
 export function Modal({ title, eyebrow, onClose, children, wide }: { title: string; eyebrow?: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+  useScrollLock(true);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) onClose(); };
     window.addEventListener('keydown', onKey);
@@ -163,6 +204,7 @@ export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
 
 export function ConfirmHost() {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  useScrollLock(!!request);
   useEffect(() => {
     showConfirm = next => setRequest(current => { current?.resolve(false); return next; });
     return () => { showConfirm = null; };

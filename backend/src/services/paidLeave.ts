@@ -1,5 +1,5 @@
 import { env } from '../config/env.js';
-import { Attendance, Holiday, Leave } from '../models.js';
+import { Attendance, Holiday, Leave, PaidLeaveAdjustment } from '../models.js';
 import { monthBounds, openingFor, paidLeaveLedger, type MonthlyEmployee, type PaidLeaveMonth } from './monthlyAttendance.js';
 
 export const paidLeaveStartMonth = () => env.PAID_LEAVE_START_MONTH;
@@ -11,13 +11,14 @@ export async function loadPaidLeaveLedger(employees: MonthlyEmployee[], endMonth
   const ids = employees.map(employee => employee.employeeId);
   const from = `${startMonth}-01`;
   const to = monthBounds(endMonth).end;
-  const [leaves, holidays, attendance] = await Promise.all([
+  const [leaves, holidays, attendance, adjustments] = await Promise.all([
     Leave.find({ employeeId: { $in: ids }, status: 'APPROVED', startDate: { $lte: to }, endDate: { $gte: from } }).lean(),
     Holiday.find({ status: 'ACTIVE', startDate: { $lte: to }, endDate: { $gte: from } }).lean(),
     // Only ON_LEAVE days can use the balance, so other attendance is not needed.
-    Attendance.find({ employeeId: { $in: ids }, status: 'ON_LEAVE', date: { $gte: from, $lte: to } }).lean()
+    Attendance.find({ employeeId: { $in: ids }, status: 'ON_LEAVE', date: { $gte: from, $lte: to } }).lean(),
+    PaidLeaveAdjustment.find({ employeeId: { $in: ids }, month: { $gte: startMonth, $lte: endMonth } }).select('employeeId month days').lean()
   ]);
-  return paidLeaveLedger({ employees, leaves, holidays, attendance, startMonth, endMonth });
+  return paidLeaveLedger({ employees, leaves, holidays, attendance, startMonth, endMonth, adjustments });
 }
 
 /** Paid leave days each employee can use in the month, for buildMonthlyAttendance. Undefined before the policy started. */

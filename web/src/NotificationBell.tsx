@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type Session } from './session';
 import { formatDateTime } from './dates';
 import { PushPrompt } from './PushPrompt';
+import { isSheetLayout, useScrollLock } from './scrollLock';
 import { ANNOUNCEMENT_PUSH_EVENT } from './push';
 
 // One shared list of the employee's announcements, so every page's top bar shows the same unread count
@@ -44,6 +45,7 @@ export const OPEN_ANNOUNCEMENT_EVENT = 'ae-open-announcement';
 export function NotificationBell({ session }: { session: Session }) {
   const [, setVersion] = useState(0);
   const [open, setOpen] = useState(false);
+  useScrollLock(open && isSheetLayout());
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

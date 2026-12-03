@@ -147,3 +147,22 @@ describe('choosing paid leave', () => {
     expect(report.rows.filter(row => row.status === 'ON_LEAVE').map(row => [row.date, row.leavePaid])).toEqual([['2026-01-05', false], ['2026-01-07', true], ['2026-01-08', false]]);
   });
 });
+
+describe('paid leave admin adjustments', () => {
+  const employee = { employeeId: 'AE100', name: 'A', joiningDate: '2025-06-01' };
+  const leave = (startDate: string, endDate: string) => ({ employeeId: 'AE100', status: 'APPROVED', leaveType: 'CASUAL', startDate, endDate });
+
+  it('adds days to the month they are made for and carries them forward', () => {
+    const ledger = paidLeaveLedger({ employees: [employee], attendance: [], leaves: [], holidays: [], startMonth: '2026-01', endMonth: '2026-03', adjustments: [{ employeeId: 'AE100', month: '2026-02', days: 5 }] });
+    expect(ledger.get('2026-01')!.get('AE100')).toEqual({ opening: 1, paid: 0, unpaid: 0, closing: 1 });
+    expect(ledger.get('2026-02')!.get('AE100')).toEqual({ opening: 7, paid: 0, unpaid: 0, closing: 7, adjusted: 5 });
+    expect(ledger.get('2026-03')!.get('AE100')).toEqual({ opening: 8, paid: 0, unpaid: 0, closing: 8 });
+  });
+
+  it('removes days but never below zero, and added days pay for leave already taken that month', () => {
+    const removed = paidLeaveLedger({ employees: [employee], attendance: [], leaves: [], holidays: [], startMonth: '2026-01', endMonth: '2026-01', adjustments: [{ employeeId: 'AE100', month: '2026-01', days: -3 }] });
+    expect(removed.get('2026-01')!.get('AE100')).toMatchObject({ opening: 0, closing: 0, adjusted: -3 });
+    const paysLeave = paidLeaveLedger({ employees: [employee], attendance: [], leaves: [leave('2026-01-05', '2026-01-07')], holidays: [], startMonth: '2026-01', endMonth: '2026-01', adjustments: [{ employeeId: 'AE100', month: '2026-01', days: 2 }, { employeeId: 'AE100', month: '2026-01', days: 0.5 }] });
+    expect(paysLeave.get('2026-01')!.get('AE100')).toEqual({ opening: 3.5, paid: 3, unpaid: 0, closing: 0.5, adjusted: 2.5 });
+  });
+});

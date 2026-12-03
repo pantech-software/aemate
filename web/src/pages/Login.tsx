@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api, storeSession, type Session } from '../session';
 import { Notice, PasswordInput } from '../Shell';
 import { Logo } from '../Logo';
+import { ThemeSwitch } from '../ThemeSwitch';
 
 const normalizeEmployeeId = (value: string) => value.normalize('NFKC').replace(/[​-‍﻿]/g, '').trim().toUpperCase();
 
@@ -30,6 +31,7 @@ export default function Login() {
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return <div className="auth">
+    <div className="auth-theme"><ThemeSwitch /></div>
     <div className="auth-panel">
       <div className="brand brand-large"><Logo size={56} large /></div>
       <form className="card auth-card" onSubmit={submit} noValidate={false}>

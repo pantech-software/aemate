@@ -6,7 +6,7 @@
 // location permission handling, the Android back button, an offline screen,
 // and saving/sharing downloaded files (salary slips, CSV exports).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Image, Linking, Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Image, Linking, Platform, Pressable, SafeAreaView, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system';
@@ -21,6 +21,9 @@ const WEB_ORIGIN = (() => { try { return new URL(WEB_URL).origin; } catch { retu
 
 type DownloadMessage = { type: 'download'; filename: string; mimeType: string; base64: string };
 type PushRegisterMessage = { type: 'push-register'; ask?: boolean };
+// The page tells the app its appearance so the status bar and edges match (light page: dark icons, and the reverse).
+type ThemeMessage = { type: 'theme'; theme: 'light' | 'dark' };
+const PAGE_BACKGROUND = { light: '#ffffff', dark: '#111a2b' } as const;
 
 // Announcements arrive as phone notifications. Show them even while the app is open.
 Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: false }) });
@@ -68,6 +71,9 @@ export default function App() {
     return () => subscription.remove();
   }, []);
   const [failed, setFailed] = useState(false);
+  const systemScheme = useColorScheme();
+  const [pageTheme, setPageTheme] = useState<'light' | 'dark' | null>(null);
+  const theme = pageTheme ?? (systemScheme === 'dark' ? 'dark' : 'light');
   const [locationDenied, setLocationDenied] = useState(false);
 
   // Ask for location up front so the web app's GPS request is not silently refused by the OS.
@@ -87,8 +93,9 @@ export default function App() {
   const onMessage = useCallback(async (event: WebViewMessageEvent) => {
     // Only the app's own pages may ask the phone to save files.
     if (!sameOrigin(event.nativeEvent.url)) return;
-    let message: DownloadMessage | PushRegisterMessage;
+    let message: DownloadMessage | PushRegisterMessage | ThemeMessage;
     try { message = JSON.parse(event.nativeEvent.data); } catch { return; }
+    if (message?.type === 'theme') { if (message.theme === 'light' || message.theme === 'dark') setPageTheme(message.theme); return; }
     if (message?.type === 'push-register') {
       // The page saves the token for the signed-in employee.
       const result = await getPushToken(!!message.ask);
@@ -114,8 +121,8 @@ export default function App() {
     return <SafeAreaView style={styles.center}><Text style={styles.title}>App not configured</Text><Text style={styles.body}>Set EXPO_PUBLIC_WEB_URL to the AE Global Attendance web address and rebuild the app.</Text></SafeAreaView>;
   }
 
-  return <SafeAreaView style={styles.page}>
-    <StatusBar style="dark" />
+  return <SafeAreaView style={[styles.page, { backgroundColor: PAGE_BACKGROUND[theme] }]}>
+    <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
     {locationDenied && <Pressable style={styles.banner} onPress={() => void Linking.openSettings()}>
       <Text style={styles.bannerText}>Location access is off. Attendance needs your location — tap to open Settings.</Text>
     </Pressable>}
@@ -126,7 +133,7 @@ export default function App() {
     </View> : null}
     <WebView
       ref={webView}
-      style={failed ? styles.hidden : styles.page}
+      style={failed ? styles.hidden : [styles.page, { backgroundColor: PAGE_BACKGROUND[theme] }]}
       source={{ uri: startUri }}
       originWhitelist={__DEV__ ? ['https://*', 'http://*', 'about:*', 'blob:*'] : ['https://*', 'about:*', 'blob:*']}
       onShouldStartLoadWithRequest={onShouldStartLoad}
