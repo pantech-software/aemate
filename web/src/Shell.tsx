@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { clearSession, type Session } from './session';
+import { Logo } from './Logo';
+import { NotificationBell } from './NotificationBell';
 
 export type NavItem = { page: string; label: string; superAdminOnly?: boolean };
 
@@ -51,6 +53,29 @@ export function Shell({ title, session, children }: { title: string; session: Se
   const items = navFor(session);
   useEffect(() => { document.title = `${title} · AE Global Attendance`; }, [title]);
   useEffect(() => { setMenuOpen(false); }, [page]);
+  // While the mobile menu is open, the page behind it must not scroll (iOS ignores overflow:hidden alone,
+  // so the body is pinned at its scroll position and restored on close). Escape and widening to desktop close it.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const scrollY = window.scrollY;
+    const hashAtOpen = location.hash;
+    const body = document.body;
+    body.style.top = `-${scrollY}px`;
+    body.classList.add('menu-locked');
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
+    const desktop = window.matchMedia('(min-width: 801px)');
+    const onWide = () => { if (desktop.matches) setMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    desktop.addEventListener('change', onWide);
+    return () => {
+      body.classList.remove('menu-locked');
+      body.style.top = '';
+      // Same page: back where the user was. A menu link to another page starts at the top.
+      window.scrollTo(0, location.hash === hashAtOpen ? scrollY : 0);
+      window.removeEventListener('keydown', onKey);
+      desktop.removeEventListener('change', onWide);
+    };
+  }, [menuOpen]);
   const signOut = async () => { if (await confirmDialog({ title: 'Sign out?', message: 'You will need to sign in again to use AE Global Attendance on this device.', confirmLabel: 'Sign out' })) clearSession(); };
   const who = session.name || session.employeeId || session.loginId || roleLabel(session);
   return <div className="app">
@@ -58,9 +83,10 @@ export function Shell({ title, session, children }: { title: string; session: Se
       <button className="icon-button menu-toggle" aria-label="Open menu" aria-expanded={menuOpen} aria-controls="primary-navigation" onClick={() => setMenuOpen(open => !open)}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
       </button>
-      <a className="brand" href="#dashboard">AE GLOBAL <span>ATTENDANCE</span></a>
+      <a className="brand" href="#dashboard" aria-label="AE Global Attendance, home"><Logo size={30} /></a>
       <div className="topbar-user">
         <span className="topbar-name">{who}<small>{roleLabel(session)}</small></span>
+        {session.role === 'EMPLOYEE' && <NotificationBell session={session} />}
         <button className="ghost small" onClick={signOut}>Sign out</button>
       </div>
     </header>

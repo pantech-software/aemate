@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api, storeSession, type Session } from '../session';
 import { Notice, PasswordInput } from '../Shell';
+import { Logo } from '../Logo';
 
 const normalizeEmployeeId = (value: string) => value.normalize('NFKC').replace(/[​-‍﻿]/g, '').trim().toUpperCase();
 
@@ -30,7 +31,7 @@ export default function Login() {
   };
   return <div className="auth">
     <div className="auth-panel">
-      <p className="brand brand-large">AE GLOBAL <span>ATTENDANCE</span></p>
+      <div className="brand brand-large"><Logo size={56} large /></div>
       <form className="card auth-card" onSubmit={submit} noValidate={false}>
         <h1>Sign in</h1>
         <div className="switch" role="tablist" aria-label="Account type">

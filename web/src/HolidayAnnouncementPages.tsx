@@ -4,6 +4,7 @@ import { SearchSelect } from './SearchSelect';
 import type { Session } from './session';
 import { businessDate, formatDate, formatDateTime, istInputToIso, isoToIstInput } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
+import { markAnnouncementSeen, OPEN_ANNOUNCEMENT_EVENT, takeAnnouncementToOpen } from './NotificationBell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any };
 
@@ -86,39 +87,83 @@ export function EmployeeAnnouncementPage({ session, api }: Props) {
   const [items, setItems] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<any>(null);
+  const [openedNow, setOpenedNow] = useState<string[]>([]);
   const [error, setError] = useState('');
   useEffect(() => { void api('/employee/announcements', {}, session).then(list => setItems(list ?? [])).catch(e => setError(e.message)).finally(() => setLoaded(true)); }, []);
+  // Open the announcement picked from the bell in the top bar.
+  useEffect(() => {
+    if (!loaded) return;
+    const openRequested = () => { const id = takeAnnouncementToOpen(); const item = id && items.find(entry => entry._id === id); if (item) void open(item); };
+    openRequested();
+    window.addEventListener(OPEN_ANNOUNCEMENT_EVENT, openRequested);
+    return () => window.removeEventListener(OPEN_ANNOUNCEMENT_EVENT, openRequested);
+  }, [loaded, items]);
 
   const open = async (item: any) => {
     setSelected(item);
+    markAnnouncementSeen(item._id);
     if (item.readAt) return;
+    setOpenedNow(current => [...current, item._id]);
     setItems(current => current.map(entry => entry._id === item._id ? { ...entry, readAt: new Date().toISOString() } : entry));
     try { await api(`/employee/announcements/${item._id}/read`, { method: 'PATCH' }, session); } catch { /* read receipts are best-effort */ }
   };
   const unread = items.filter(item => !item.readAt).length;
+  // Notices read during this visit stay under "New" until the page is opened again, so the list does not jump around.
+  const fresh = items.filter(item => !item.readAt || openedNow.includes(item._id));
+  const earlier = items.filter(item => item.readAt && !openedNow.includes(item._id));
+  const card = (item: any) => <li key={item._id}>
+    <button type="button" className={`notice-card${item.readAt ? '' : ' unread'}`} onClick={() => void open(item)} aria-label={`${item.readAt ? '' : 'New: '}${item.title}`}>
+      <span className="notice-icon" aria-hidden="true"><MegaphoneIcon /></span>
+      <span className="notice-main">
+        <span className="notice-top"><strong className="notice-title">{item.title}</strong>{!item.readAt && <span className="notice-new">New</span>}</span>
+        <span className="notice-preview">{item.body}</span>
+        <small className="notice-date" title={formatDateTime(item.publishAt ?? item.createdAt)}>{relativeDate(item.publishAt ?? item.createdAt)}</small>
+      </span>
+      <svg className="notice-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+    </button>
+  </li>;
 
   return <Shell title="Announcements" session={session}>
-    <PageHeader eyebrow="OFFICE NEWS" title="Announcements" subtitle={unread ? `${unread} unread notice${unread === 1 ? '' : 's'}.` : 'Notices from the office.'} />
+    <PageHeader eyebrow="OFFICE NEWS" title="Announcements" subtitle={!loaded ? 'Notices from the office.' : unread ? `You have ${unread} new notice${unread === 1 ? '' : 's'}.` : items.length ? 'You are all caught up.' : 'Notices from the office.'} />
     <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
-    <div className="card">
-      {!loaded ? <Empty>Loading…</Empty> : items.length ? <ul className="announcement-list">{items.map(item => <li key={item._id}>
-        <button type="button" className={`announcement-row${item.readAt ? '' : ' unread'}`} onClick={() => void open(item)}>
-          <span className="announcement-dot" aria-hidden="true" />
-          <span className="announcement-text">
-            <strong>{item.title}</strong>
-            <span className="muted">{item.body.length > 140 ? `${item.body.slice(0, 140)}…` : item.body}</span>
-            <small className="muted">{formatDateTime(item.publishAt ?? item.createdAt)}</small>
-          </span>
-          {!item.readAt && <span className="tag">New</span>}
-        </button>
-      </li>)}</ul> : <Empty>No announcements right now.</Empty>}
-    </div>
-    {selected && <Modal eyebrow={formatDateTime(selected.publishAt ?? selected.createdAt)} title={selected.title} onClose={() => setSelected(null)}>
-      <p className="announcement-body">{selected.body}</p>
-      <div className="form-actions"><button className="primary" onClick={() => setSelected(null)}>Close</button></div>
+    {!loaded ? <div className="card"><Empty>Loading…</Empty></div>
+      : !items.length ? <div className="card notice-empty"><span className="notice-icon big" aria-hidden="true"><MegaphoneIcon /></span><strong>No announcements yet</strong><p className="muted">Notices from the office will appear here, and the bell at the top will tell you when a new one arrives.</p></div>
+      : <>
+        {fresh.length > 0 && <section className="notice-group"><h2 className="notice-group-title">New</h2><ul className="notice-list">{fresh.map(card)}</ul></section>}
+        {earlier.length > 0 && <section className="notice-group"><h2 className="notice-group-title">{fresh.length ? 'Earlier' : 'All notices'}</h2><ul className="notice-list">{earlier.map(card)}</ul></section>}
+      </>}
+    {selected && <Modal eyebrow="Announcement" title={selected.title} onClose={() => setSelected(null)}>
+      <div className="notice-view">
+        <div className="notice-meta">
+          <span title={formatDateTime(selected.publishAt ?? selected.createdAt)}><ClockIcon />Posted {relativeDate(selected.publishAt ?? selected.createdAt).replace(/^(Today|Yesterday)/, match => match.toLowerCase())}</span>
+          {selected.expiresAt && <span><CalendarIcon />Until {formatDateTime(selected.expiresAt)}</span>}
+        </div>
+        <div className="notice-body">{selected.body}</div>
+        <button className="primary notice-done" onClick={() => setSelected(null)}>Done</button>
+      </div>
     </Modal>}
   </Shell>;
 }
+
+const ClockIcon = () => <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>;
+const CalendarIcon = () => <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5" /><path d="M3.5 10h17M8 3v4M16 3v4" /></svg>;
+const MegaphoneIcon = () => <svg viewBox="0 0 24 24"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></svg>;
+
+/** "Today, 10:00 am", "Yesterday, 4:30 pm", the weekday within a week, otherwise the full date (India time). */
+function relativeDate(value: string) {
+  if (!value) return '--';
+  const when = new Date(value);
+  const time = when.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
+  const day = (date: Date) => date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const daysAgo = Math.round((Date.parse(day(new Date())) - Date.parse(day(when))) / 86_400_000);
+  if (daysAgo === 0) return `Today, ${time}`;
+  if (daysAgo === 1) return `Yesterday, ${time}`;
+  if (daysAgo > 1 && daysAgo < 7) return `${when.toLocaleDateString('en-IN', { weekday: 'long', timeZone: 'Asia/Kolkata' })}, ${time}`;
+  return formatDateTime(value);
+}
+
+/** True when a text is mostly capital letters (hard to read in a notice). */
+const shouting = (text = '') => { const letters = text.replace(/[^A-Za-z]/g, ''); return letters.length >= 12 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.7; };
 
 // ---- admin: holidays -------------------------------------------------------
 
@@ -247,6 +292,7 @@ export function AdminAnnouncementPage({ session, api }: Props) {
         <div className="span-all"><Notice kind="error">{error}</Notice></div>
         <label className="span-all">Title<input required value={editing.title} onChange={event => set({ title: event.target.value })} placeholder="Office closed on Friday" /></label>
         <label className="span-all">Message<textarea required rows={6} value={editing.body} onChange={event => set({ body: event.target.value })} /></label>
+        {(shouting(editing.title) || shouting(editing.body)) && <p className="span-all warn-text notice-caps">This is written in capital letters, which is harder to read on a phone. Normal sentence case works best.</p>}
         <label>Show from (optional)<DateTimePicker label="Show from" value={editing.publishAt ?? ''} onChange={value => set({ publishAt: value })} /></label>
         <label>Hide after (optional)<DateTimePicker label="Hide after" defaultTime="18:30" min={editing.publishAt ? editing.publishAt.slice(0, 10) : undefined} value={editing.expiresAt ?? ''} onChange={value => set({ expiresAt: value })} /></label>
         <p className="hint span-all">Times are India time. Leave “Show from” empty to show it as soon as it is published.</p>

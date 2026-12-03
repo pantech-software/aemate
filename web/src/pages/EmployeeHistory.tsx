@@ -47,6 +47,11 @@ export default function EmployeeHistory({ session }: { session: Session }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
+  // Paid leave the employee has built up so far (1 a month, unused days carry forward). Null before the policy starts.
+  const [paidLeft, setPaidLeft] = useState<{ closing: number | null; available?: number | null } | null>(null);
+  useEffect(() => { void api('/employee/leaves/balance', {}, session).then(setPaidLeft).catch(() => setPaidLeft(null)); }, []);
+  const paidAvailable = paidLeft?.closing == null ? null : paidLeft.available ?? paidLeft.closing;
+  const paidHeld = paidLeft?.closing != null && paidAvailable != null ? paidLeft.closing - paidAvailable : 0;
 
   useEffect(() => {
     setLoading(true); setError('');
@@ -68,7 +73,6 @@ export default function EmployeeHistory({ session }: { session: Session }) {
   const today = businessDate();
   const summary = data?.summary;
   const rows = useMemo(() => (data?.rows ?? []).filter((row: any) => !filter || (filter === 'WORKED' ? ['PRESENT', 'LATE', 'HALF_DAY', 'EARLY_LEAVE'].includes(row.status) : row.status === filter)), [data, filter]);
-  const worked = summary ? summary.present : 0;
 
   const periodName = period === 'today' ? 'today' : period === 'week' ? 'this week' : period === 'day' ? formatDate(pickedDay) : formatMonth(month);
   return <Shell title="My attendance" session={session}>
@@ -88,7 +92,7 @@ export default function EmployeeHistory({ session }: { session: Session }) {
         <div><span>Leave</span><strong>{summary ? summary.onLeave : '--'}</strong>{summary?.unpaidLeave > 0 && <small className="muted">{summary.paidLeave} paid · {summary.unpaidLeave} LOP</small>}</div>
         <div><span>LOP days</span><strong className={summary?.lopDays ? 'bad' : ''}>{summary ? summary.lopDays : '--'}</strong></div>
         <div><span>Total hours</span><strong>{summary ? formatDuration(summary.totalWorkingMinutes) : '--'}</strong></div>
-        <div><span>Avg per day</span><strong>{worked ? formatDuration(summary.totalWorkingMinutes / worked) : '--'}</strong></div>
+        <div><span>Paid leave left</span><strong className={paidAvailable ? 'good' : ''}>{paidAvailable ?? '--'}</strong><small className="muted">{paidAvailable == null ? 'Not started yet' : paidHeld > 0 ? `${paidHeld} in pending request${paidHeld === 1 ? '' : 's'}` : `day${paidAvailable === 1 ? '' : 's'} built up`}</small></div>
       </div>
       <Notice kind="error">{error}</Notice>
       <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Working time</th><th>Status</th></tr></thead><tbody>
