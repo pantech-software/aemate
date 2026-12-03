@@ -5,14 +5,12 @@ import { formatDate, formatTime } from '../dates';
 import { Notice, PageHeader, Shell } from '../Shell';
 
 function PeopleTable({ rows, empty, showTime }: { rows: any[]; empty: string; showTime?: boolean }) {
-  return <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Employee</th><th>Department</th>{showTime && <th>Punch in</th>}{showTime && <th>Punch out</th>}</tr></thead><tbody>
-    {rows.length ? rows.map(row => <tr key={row.employeeId}>
-      <td data-label="Employee"><strong>{row.name}</strong><br /><small className="muted">{row.employeeId}</small></td>
-      <td data-label="Department">{row.department || '--'}</td>
-      {showTime && <td data-label="Punch in">{formatTime(row.attendance?.punchIn?.timestamp)}</td>}
-      {showTime && <td data-label="Punch out">{formatTime(row.attendance?.punchOut?.timestamp)}</td>}
-    </tr>) : <tr><td colSpan={showTime ? 4 : 2}>{empty}</td></tr>}
-  </tbody></table></div>;
+  if (!rows.length) return <p className="muted">{empty}</p>;
+  return <ul className="people-list">{rows.map(row => <li key={row.employeeId}>
+    <div className="people-who"><strong>{row.name}</strong><span className="muted">{row.employeeId}{row.department ? ` · ${row.department}` : ''}</span></div>
+    {showTime && ['LATE', 'HALF_DAY'].includes(row.attendance?.status) && <span className={`tag ${row.attendance.status === 'HALF_DAY' ? 'tag-bad' : 'tag-warn'}`}>{row.attendance.status === 'HALF_DAY' ? 'Half day' : 'Late'}</span>}
+    {showTime && <div className="people-time"><strong>{formatTime(row.attendance?.punchIn?.timestamp)}</strong><span className="muted">{row.attendance?.punchOut ? `out ${formatTime(row.attendance.punchOut.timestamp)}` : 'in'}</span></div>}
+  </li>)}</ul>;
 }
 
 export default function AdminDashboard({ session }: { session: Session }) {
@@ -30,13 +28,15 @@ export default function AdminDashboard({ session }: { session: Session }) {
   }, []);
   const present = dashboard?.presentEmployees ?? [];
   const absent = dashboard?.absentEmployees ?? [];
-  const stat = (label: string, value: React.ReactNode, tone = '') => <div className={`card stat ${tone}`}><span>{label}</span><strong>{value ?? '--'}</strong></div>;
+  const lateToday = present.filter((row: any) => row.attendance?.status === 'LATE').length;
+  const halfDayToday = present.filter((row: any) => row.attendance?.status === 'HALF_DAY').length;
+  const stat = (label: string, value: React.ReactNode, tone = '', note?: React.ReactNode) => <div className={`card stat ${tone}`}><span>{label}</span><strong>{value ?? '--'}</strong>{note && <small className="stat-note">{note}</small>}</div>;
   return <Shell title="Dashboard" session={session}>
     <PageHeader eyebrow={dashboard ? formatDate(dashboard.date) : 'TODAY'} title="Today at a glance" subtitle={updatedAt ? `Updated ${formatTime(updatedAt)} · refreshes every minute` : 'Loading…'} actions={<button className="small" onClick={() => void gate.trigger({ force: true })}>Refresh</button>} />
     <Notice kind="error">{error}</Notice>
     <div className="stat-grid">
       {stat('Active employees', dashboard?.totalEmployees)}
-      {stat('Present', dashboard?.present, 'stat-good')}
+      {stat('Present', dashboard?.present, 'stat-good', dashboard ? <><span className={lateToday ? 'warn-text' : ''}>{lateToday} late</span> · <span className={halfDayToday ? 'bad' : ''}>{halfDayToday} half day</span></> : undefined)}
       {stat('Not punched in', dashboard?.notYetPunched, 'stat-warn')}
       {stat('EOD reports today', dashboard ? `${dashboard.eod?.employeesSubmittedToday ?? 0} / ${dashboard.totalEmployees}` : undefined)}
     </div>

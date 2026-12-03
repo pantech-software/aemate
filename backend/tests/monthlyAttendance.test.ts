@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMonthlyAttendance, monthDates } from '../src/services/monthlyAttendance.js';
+import { buildMonthlyAttendance, monthDates, openingFor, paidLeaveLedger } from '../src/services/monthlyAttendance.js';
 
 describe('monthly attendance calculation', () => {
   it('uses the exact calendar month and does not count joined-before dates', () => {
@@ -79,5 +79,59 @@ describe('open punch on the current day', () => {
     const past = rows.find(row => row.date === yesterday)?.status;
     // Yesterday may be a Sunday/weekly off; otherwise a missing punch-out is incomplete.
     expect(['INCOMPLETE', 'WEEKLY_OFF']).toContain(past);
+  });
+});
+
+describe('paid leave: 1 day per month, carried forward', () => {
+  const employee = { employeeId: 'AE100', name: 'A', joiningDate: '2025-06-01' };
+  const leave = (startDate: string, endDate: string, leaveType = 'CASUAL') => ({ employeeId: 'AE100', status: 'APPROVED', leaveType, startDate, endDate });
+
+  it('pays leave up to the balance and makes the rest LOP, earliest days first', () => {
+    // Mon 5 – Wed 7 Jan 2026 with 1 day available: the 5th is paid, the 6th and 7th are LOP.
+    const report = buildMonthlyAttendance({ month: '2026-01', employees: [employee], attendance: [], leaves: [leave('2026-01-05', '2026-01-07')], holidays: [], paidLeaveOpening: new Map([['AE100', 1]]) });
+    expect(report.summaries[0]).toMatchObject({ onLeave: 3, paidLeave: 1, unpaidLeave: 2, paidLeaveOpening: 1, paidLeaveBalance: 0 });
+    expect(report.rows.filter(row => row.status === 'ON_LEAVE').map(row => row.leavePaid)).toEqual([true, false, false]);
+    const withoutLeave = buildMonthlyAttendance({ month: '2026-01', employees: [employee], attendance: [], leaves: [], holidays: [], paidLeaveOpening: new Map([['AE100', 1]]) });
+    expect(report.summaries[0].lopDays).toBe(withoutLeave.summaries[0].lopDays - 3 + 2);
+  });
+
+  it('keeps the old rule (all non-unpaid leave paid) when no balance is given', () => {
+    const report = buildMonthlyAttendance({ month: '2026-01', employees: [employee], attendance: [], leaves: [leave('2026-01-05', '2026-01-07')], holidays: [] });
+    expect(report.summaries[0]).toMatchObject({ paidLeave: 3, unpaidLeave: 0 });
+    expect(report.summaries[0].paidLeaveBalance).toBeUndefined();
+  });
+
+  it('carries unused days forward and does not let UNPAID leave or holidays use the balance', () => {
+    const ledger = paidLeaveLedger({
+      employees: [employee], attendance: [], startMonth: '2026-01', endMonth: '2026-04',
+      leaves: [leave('2026-02-02', '2026-02-02', 'UNPAID'), leave('2026-04-06', '2026-04-10')],
+      holidays: [{ status: 'ACTIVE', startDate: '2026-04-08', endDate: '2026-04-08', officeIds: [], departments: [] }]
+    });
+    expect(ledger.get('2026-01')!.get('AE100')).toEqual({ opening: 1, paid: 0, unpaid: 0, closing: 1 });
+    expect(ledger.get('2026-02')!.get('AE100')).toEqual({ opening: 2, paid: 0, unpaid: 1, closing: 2 });
+    expect(ledger.get('2026-03')!.get('AE100')).toEqual({ opening: 3, paid: 0, unpaid: 0, closing: 3 });
+    // 6–10 Apr is 5 days, one of them a holiday: 4 leave days, all paid from 4 available.
+    expect(ledger.get('2026-04')!.get('AE100')).toEqual({ opening: 4, paid: 4, unpaid: 0, closing: 0 });
+    expect(openingFor(ledger, '2026-04')!.get('AE100')).toBe(4);
+  });
+
+  it('starts earning in the joining month and counts ON_LEAVE attendance against the balance', () => {
+    const ledger = paidLeaveLedger({
+      employees: [{ employeeId: 'AE100', name: 'A', joiningDate: '2026-02-15' }], startMonth: '2026-01', endMonth: '2026-02', leaves: [], holidays: [],
+      attendance: [{ employeeId: 'AE100', date: '2026-02-16', status: 'ON_LEAVE', manuallyAdjusted: true, statusOverridden: true }, { employeeId: 'AE100', date: '2026-02-17', status: 'ON_LEAVE', manuallyAdjusted: true, statusOverridden: true }]
+    });
+    expect(ledger.get('2026-01')!.has('AE100')).toBe(false);
+    expect(ledger.get('2026-02')!.get('AE100')).toEqual({ opening: 1, paid: 1, unpaid: 1, closing: 0 });
+  });
+});
+
+describe('half day reporting', () => {
+  it('reports actual half-day punches separately from the late-mark penalty', () => {
+    const attendance = [
+      ...[5, 6, 7].map(day => ({ employeeId: 'AE100', date: `2026-01-0${day}`, status: 'LATE', totalWorkingMinutes: 480 })),
+      { employeeId: 'AE100', date: '2026-01-08', status: 'HALF_DAY', totalWorkingMinutes: 300 }
+    ];
+    const summary = buildMonthlyAttendance({ month: '2026-01', employees: [{ employeeId: 'AE100', name: 'A' }], attendance, leaves: [], holidays: [] }).summaries[0];
+    expect(summary).toMatchObject({ lateMarks: 3, halfDayMarks: 1, lateAdjustment: 0.5, halfDays: 2 });
   });
 });

@@ -52,3 +52,23 @@ export function isoToIstInput(value: unknown) {
   const get = partsIn(new Date(value as string), { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
 }
+
+// Reporting periods shared by Attendance and EOD reports.
+export type Period = 'today' | 'week' | 'month' | 'day' | 'pick-month';
+export const PERIOD_OPTIONS: Array<{ value: Period; label: string }> = [{ value: 'today', label: 'Today' }, { value: 'week', label: 'This week' }, { value: 'month', label: 'This month' }, { value: 'day', label: 'Pick a day' }, { value: 'pick-month', label: 'Pick a month' }];
+export const addDays = (ymd: string, days: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+export const monthEnd = (ym: string) => `${ym}-${String(daysInMonth(ym)).padStart(2, '0')}`;
+/** First and last date of a period (never after today), and the months it touches. */
+export function periodRange(period: Period, pickedDay: string, pickedMonth: string) {
+  const today = businessDate();
+  const range = period === 'today' ? { from: today, to: today }
+    : period === 'day' ? { from: pickedDay, to: pickedDay }
+    // Monday to today; Sunday counts as the end of the week.
+    : period === 'week' ? { from: addDays(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7)), to: today }
+    : (() => { const month = period === 'month' ? businessMonth() : pickedMonth; const end = monthEnd(month); return { from: `${month}-01`, to: end < today ? end : today }; })();
+  const months = Array.from(new Set([range.from.slice(0, 7), range.to.slice(0, 7)]));
+  return { ...range, months, singleDay: range.from === range.to, wholeMonth: period === 'month' || period === 'pick-month' };
+}
+
+/** Extra LOP from late marks in a month (3 late = half day, 4+ = full day), as a short note. */
+export const lateNote = (adjustment: number | undefined) => adjustment === 1 ? '= 1 day LOP' : adjustment === 0.5 ? '= ½ day LOP' : '';

@@ -3,7 +3,7 @@ import { DatePicker, DateTimePicker } from './DatePicker';
 import { SearchSelect } from './SearchSelect';
 import type { Session } from './session';
 import { businessDate, formatDate, formatDateTime, istInputToIso, isoToIstInput } from './dates';
-import { Empty, Modal, Notice, PageHeader, Shell } from './Shell';
+import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any };
 
@@ -150,7 +150,7 @@ export function AdminHolidayPage({ session, api }: Props) {
     } catch (e) { setError((e as Error).message); } finally { setSaving(false); }
   };
   const archive = async (holiday: any) => {
-    if (!window.confirm(`Archive “${holiday.title}”? Employees will no longer see it.`)) return;
+    if (!await confirmDialog({ title: `Archive “${holiday.title}”?`, message: 'Employees will no longer see this holiday, and the day will count as a normal working day.', confirmLabel: 'Archive holiday', danger: true })) return;
     try { await api(`/admin/holidays/${holiday._id}`, { method: 'DELETE' }, session); setMessage('Holiday archived.'); await load(); } catch (e) { setError((e as Error).message); }
   };
 
@@ -215,7 +215,7 @@ export function AdminAnnouncementPage({ session, api }: Props) {
     } catch (e) { setError((e as Error).message); } finally { setSaving(false); }
   };
   const action = async (item: any, verb: 'publish' | 'archive') => {
-    if (verb === 'archive' && !window.confirm(`Archive “${item.title}”? Employees will no longer see it.`)) return;
+    if (verb === 'archive' && !await confirmDialog({ title: `Archive “${item.title}”?`, message: 'Employees will no longer see this announcement.', confirmLabel: 'Archive', danger: true })) return;
     try { await api(`/admin/announcements/${item._id}/${verb}`, { method: 'POST' }, session); setMessage(verb === 'publish' ? 'Announcement published.' : 'Announcement archived.'); await load(); } catch (e) { setError((e as Error).message); }
   };
 

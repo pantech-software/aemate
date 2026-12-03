@@ -32,6 +32,9 @@ const schema = z.object({
   OFFICE_DEFAULT_RADIUS_METERS: z.coerce.number().positive().default(100),
   MAX_GPS_ACCURACY_METERS: z.coerce.number().positive().default(100),
   WEB_ORIGIN: z.string().default('http://localhost:5173'),
+  // First month (YYYY-MM) of the paid leave policy: 1 paid leave day per month, unused days carry
+  // forward, leave beyond the balance is LOP. Earlier months keep the old rule (all non-unpaid leave paid).
+  PAID_LEAVE_START_MONTH: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'PAID_LEAVE_START_MONTH must use YYYY-MM').default('2026-12'),
   // IANA timezone used for attendance dates, EOD dates and payroll months.
   APP_TIMEZONE: z.string().default('Asia/Kolkata').refine(value => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, { message: 'APP_TIMEZONE must be a valid IANA timezone' })
 });

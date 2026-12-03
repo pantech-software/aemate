@@ -23,7 +23,7 @@ Attendance, leave, EOD reporting and payroll for AE Global. One web app (React P
 - `WEB_ORIGIN` — the web app address(es), comma-separated (e.g. `https://attendance.example.com`)
 - `ADMIN_LOGIN_ID`, and `ADMIN_PASSWORD` for the **first** start only (the server refuses to create an admin without it). After the first sign-in, change the password in the app and remove `ADMIN_PASSWORD`.
 - `TRUST_PROXY_HOPS=1` behind Render/a load balancer; `0` when the API is exposed directly (the compose file sets 0).
-- Optional: `APP_TIMEZONE` (default `Asia/Kolkata`), `OFFICE_DEFAULT_*`.
+- Optional: `APP_TIMEZONE` (default `Asia/Kolkata`), `OFFICE_DEFAULT_*`, `PAID_LEAVE_START_MONTH` (YYYY-MM, default `2026-12`).
 
 `GET /health` returns 200 only when the database is connected. Every response carries an `x-request-id`, which also appears in the server logs.
 
@@ -40,6 +40,7 @@ Attendance, leave, EOD reporting and payroll for AE Global. One web app (React P
 - **Punching** is checked on the server against the office location: within the office radius, and with a GPS accuracy at or below the office limit (phones and laptops have separate limits, set on the Office location page). Writes are conditional, so a double tap cannot create two punches.
 - **Status** comes from the punch-in time (IST): after 10:10 late, after 10:30 half day, after 12:00 absent. Three late marks in a month cost half a day, four cost a full day.
 - **Corrections** (super admin) are audited with before/after values. A status chosen by the super admin overrides the automatic one; "Automatic" keeps the time-based rule. Corrections and approved-leave changes send any generated/approved/published payroll for that month back to "Needs approval".
+- **Paid leave**: every employee earns 1 paid leave day per month they are employed, and unused days carry forward. Approved leave of any type except "Unpaid" (and days a super admin marks On leave) uses the balance, earliest day first; days beyond the balance are LOP. Admins and super admins see every employee's balance on the Leave page; employees see theirs on My leave. The rule applies from `PAID_LEAVE_START_MONTH` (default `2026-12`); earlier months keep the old rule (all non-unpaid leave paid). Changing approved leave sends payroll for that month **and every later month** back to "Needs approval", because the balance carries forward.
 - **Payroll** = monthly gross ÷ calendar days × (calendar days − LOP days) − deductions. Days before the joining date or after the leaving date (set when an employee is disabled) are LOP. Payroll can only be generated once a month has finished.
 - **Employee IDs** that still have history (attendance, leave, EOD, payroll) cannot be given to a new person; disable employees who leave instead of deleting them.
 - Dates follow `APP_TIMEZONE` everywhere (attendance days, EOD dates, payroll months, CSV exports).

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api, type Session } from '../session';
 import { formatDateTime } from '../dates';
 import { getBestLocation, type Point } from '../geo';
-import { Notice, PageHeader, Shell } from '../Shell';
+import { confirmDialog, Notice, PageHeader, Shell } from '../Shell';
 
 const RADIUS_PRESETS = [50, 100, 200, 500, 1000];
 
@@ -34,7 +34,7 @@ export default function AdminOffice({ session }: { session: Session }) {
     const latitude = point?.latitude ?? office?.latitude;
     const longitude = point?.longitude ?? office?.longitude;
     if (latitude === undefined || longitude === undefined) return setError('Capture the office location first: stand inside the office and tap “Use my current location”.');
-    if (point && point.accuracy > 50 && !window.confirm(`The captured GPS reading is only accurate to ±${Math.round(point.accuracy)} m. Save it anyway? Capturing again near a window usually gives a better reading.`)) return;
+    if (point && point.accuracy > 50 && !await confirmDialog({ title: 'Save a weak GPS reading?', message: `This reading is only accurate to ±${Math.round(point.accuracy)} m, so the office position may be off. Capturing again near a window usually gives a better reading.`, confirmLabel: 'Save anyway', cancelLabel: 'Capture again' })) return;
     setSaving(true);
     try {
       const body = JSON.stringify({ name: form.name.trim(), locationLabel: form.locationLabel.trim(), latitude, longitude, radiusMeters: Math.round(Number(form.radiusMeters)), maxGpsAccuracyMeters: Number(form.maxGpsAccuracyMeters), laptopMaxGpsAccuracyMeters: Number(form.laptopMaxGpsAccuracyMeters), status: 'ACTIVE' });

@@ -61,7 +61,7 @@ export function SearchSelect({ value, onChange, options, placeholder = 'Selectâ€
     {(required || name) && <input className="search-select-required" tabIndex={-1} aria-hidden="true" name={name} value={value} onChange={() => undefined} required={required} />}
     {open && <>
       <div className="search-select-backdrop" onClick={event => { event.preventDefault(); close(); }} />
-      <div className="search-select-panel" role="dialog" aria-label={label ?? placeholder} onClick={event => { if (!(event.target as HTMLElement).closest("input")) event.preventDefault(); }}>
+      <div className={`search-select-panel${searchable ? " searchable" : ""}`} role="dialog" aria-label={label ?? placeholder} onClick={event => { if (!(event.target as HTMLElement).closest("input")) event.preventDefault(); }}>
         <div className="search-select-sheet-head"><strong>{label ?? placeholder}</strong><button type="button" className="icon-button" aria-label="Close" onClick={close}>Ã—</button></div>
         {searchable && <div className="search-select-search">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="M13.2 13.2L17 17" /></svg>

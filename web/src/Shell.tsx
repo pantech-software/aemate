@@ -15,7 +15,6 @@ export const ADMIN_NAV: NavItem[] = [
   { page: 'announcements', label: 'Announcements' },
   { page: 'reports', label: 'Yearly report' },
   { page: 'office', label: 'Office location' },
-  { page: 'audit', label: 'Audit log', superAdminOnly: true },
   { page: 'change-password', label: 'Change password' }
 ];
 export const EMPLOYEE_NAV: NavItem[] = [
@@ -52,7 +51,7 @@ export function Shell({ title, session, children }: { title: string; session: Se
   const items = navFor(session);
   useEffect(() => { document.title = `${title} · AE Global Attendance`; }, [title]);
   useEffect(() => { setMenuOpen(false); }, [page]);
-  const signOut = () => { if (window.confirm('Sign out of AE Global Attendance?')) clearSession(); };
+  const signOut = async () => { if (await confirmDialog({ title: 'Sign out?', message: 'You will need to sign in again to use AE Global Attendance on this device.', confirmLabel: 'Sign out' })) clearSession(); };
   const who = session.name || session.employeeId || session.loginId || roleLabel(session);
   return <div className="app">
     <header className="topbar">
@@ -71,6 +70,7 @@ export function Shell({ title, session, children }: { title: string; session: Se
       <button className="ghost sidebar-signout" onClick={signOut}>Sign out</button>
     </nav>
     <main className="content">{children}</main>
+    <ConfirmHost />
   </div>;
 }
 
@@ -111,6 +111,46 @@ export function PasswordInput({ value, onChange, autoComplete = 'current-passwor
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.75" />{visible && <path d="M4 4l16 16" />}</svg>
     </button>
   </span>;
+}
+
+type ConfirmOptions = { title: string; message?: React.ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean };
+type ConfirmRequest = ConfirmOptions & { resolve: (confirmed: boolean) => void };
+let showConfirm: ((request: ConfirmRequest) => void) | null = null;
+
+/** Ask the user to confirm an action in an in-app dialog. Resolves true when they confirm. */
+export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
+  return new Promise(resolve => {
+    if (showConfirm) showConfirm({ ...options, resolve });
+    else resolve(window.confirm([options.title, typeof options.message === 'string' ? options.message : ''].filter(Boolean).join('\n\n')));
+  });
+}
+
+export function ConfirmHost() {
+  const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  useEffect(() => {
+    showConfirm = next => setRequest(current => { current?.resolve(false); return next; });
+    return () => { showConfirm = null; };
+  }, []);
+  useEffect(() => {
+    if (!request) return;
+    // Capture phase: Escape closes only this dialog, not a modal underneath it.
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(false); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [request]);
+  if (!request) return null;
+  function close(confirmed: boolean) { request?.resolve(confirmed); setRequest(null); }
+  return <div className="modal-backdrop confirm-backdrop" onClick={() => close(false)}>
+    <div className={`card confirm-dialog${request.danger ? ' confirm-danger' : ''}`} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby={request.message ? 'confirm-message' : undefined} onClick={event => event.stopPropagation()}>
+      <span className="confirm-icon" aria-hidden="true">{request.danger ? '!' : '?'}</span>
+      <h2 id="confirm-title">{request.title}</h2>
+      {request.message && <p id="confirm-message" className="muted">{request.message}</p>}
+      <div className="confirm-actions">
+        <button type="button" onClick={() => close(false)} autoFocus>{request.cancelLabel ?? 'Cancel'}</button>
+        <button type="button" className={request.danger ? 'danger-solid' : 'primary'} onClick={() => close(true)}>{request.confirmLabel ?? 'Confirm'}</button>
+      </div>
+    </div>
+  </div>;
 }
 
 export const Empty = ({ children }: { children: React.ReactNode }) => <p className="empty">{children}</p>;

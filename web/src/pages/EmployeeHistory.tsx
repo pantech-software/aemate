@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SearchSelect } from '../SearchSelect';
 import { api, type Session } from '../session';
-import { businessDate, businessMonth, formatDate, formatDuration, formatMonth, formatTime } from '../dates';
+import { businessDate, businessMonth, formatDate, formatDuration, formatMonth, formatTime, lateNote } from '../dates';
 import { Notice, PageHeader, Shell } from '../Shell';
 
 const LABEL: Record<string, string> = { PRESENT: 'Present', LATE: 'Late', HALF_DAY: 'Half day', EARLY_LEAVE: 'Early leave', ABSENT: 'Absent', INCOMPLETE: 'No punch-out', ON_LEAVE: 'On leave', HOLIDAY: 'Holiday', WEEKLY_OFF: 'Weekly off' };
@@ -46,15 +46,17 @@ export default function EmployeeHistory({ session }: { session: Session }) {
     <div className="card">
       <div className="toolbar">
         <label>Month<SearchSelect label="Month" value={month} onChange={setMonth} options={months.map(item => ({ value: item, label: formatMonth(item) }))} /></label>
-        <label>Show<SearchSelect label="Show" value={filter} onChange={setFilter} options={[{ value: '', label: 'All days' }, { value: 'WORKED', label: 'Worked days' }, { value: 'ABSENT', label: 'Absent days' }, { value: 'INCOMPLETE', label: 'Missing punch-out' }, { value: 'ON_LEAVE', label: 'Leave' }, { value: 'HOLIDAY', label: 'Holidays' }]} /></label>
+        <label>Show<SearchSelect label="Show" value={filter} onChange={setFilter} options={[{ value: '', label: 'All days' }, { value: 'WORKED', label: 'Worked days' }, { value: 'ABSENT', label: 'Absent days' }, { value: 'LATE', label: 'Late days' }, { value: 'HALF_DAY', label: 'Half days' }, { value: 'INCOMPLETE', label: 'Missing punch-out' }, { value: 'ON_LEAVE', label: 'Leave' }, { value: 'HOLIDAY', label: 'Holidays' }]} /></label>
       </div>
-      <div className="metric-grid">
-        <div><span>Days present</span><strong>{summary ? summary.present : '--'}</strong></div>
-        <div><span>Days absent</span><strong className={summary?.absent ? 'bad' : ''}>{summary ? summary.absent : '--'}</strong></div>
-        <div><span>Leave</span><strong>{summary ? summary.onLeave : '--'}</strong></div>
-        <div><span>Late marks</span><strong>{summary ? summary.late : '--'}</strong></div>
+      <div className="metric-grid cols-4">
+        <div><span>Present</span><strong className={summary?.present ? 'good' : ''}>{summary ? summary.present : '--'}</strong></div>
+        <div><span>Absent</span><strong className={summary?.absent ? 'bad' : ''}>{summary ? summary.absent : '--'}</strong></div>
+        <div><span>Late marks</span><strong className={summary?.late ? 'warn-text' : ''}>{summary ? summary.late : '--'}</strong>{lateNote(summary?.lateAdjustment) && <small className="bad">{lateNote(summary.lateAdjustment)}</small>}</div>
+        <div><span>Half days</span><strong className={summary?.halfDayMarks ? 'warn-text' : ''}>{summary ? summary.halfDayMarks ?? 0 : '--'}</strong></div>
+        <div><span>Leave</span><strong>{summary ? summary.onLeave : '--'}</strong>{summary?.unpaidLeave > 0 && <small className="muted">{summary.paidLeave} paid · {summary.unpaidLeave} LOP</small>}</div>
+        <div><span>LOP days</span><strong className={summary?.lopDays ? 'bad' : ''}>{summary ? summary.lopDays : '--'}</strong></div>
         <div><span>Total hours</span><strong>{summary ? formatDuration(summary.totalWorkingMinutes) : '--'}</strong></div>
-        <div><span>Average per day</span><strong>{worked ? formatDuration(summary.totalWorkingMinutes / worked) : '--'}</strong></div>
+        <div><span>Avg per day</span><strong>{worked ? formatDuration(summary.totalWorkingMinutes / worked) : '--'}</strong></div>
       </div>
       <Notice kind="error">{error}</Notice>
       <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Working time</th><th>Status</th></tr></thead><tbody>
@@ -63,7 +65,7 @@ export default function EmployeeHistory({ session }: { session: Session }) {
           <td data-label="Punch in">{formatTime(row.punchIn?.timestamp)}</td>
           <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}</td>
           <td data-label="Working time">{row.totalWorkingMinutes ? formatDuration(row.totalWorkingMinutes) : '--'}</td>
-          <td data-label="Status"><span className={`tag ${TONE[row.status] ?? ''}`}>{row.date === today && row.punchIn && !row.punchOut ? 'Working' : LABEL[row.status] ?? row.status}</span></td>
+          <td data-label="Status" className="cell-badge"><span className={`tag ${TONE[row.status] ?? ''}`}>{row.date === today && row.punchIn && !row.punchOut ? 'Working' : row.status === 'ON_LEAVE' && row.leavePaid === false ? 'Leave (LOP)' : LABEL[row.status] ?? row.status}</span></td>
         </tr>) : <tr><td colSpan={5}>{filter ? 'No days match this filter.' : `No attendance days for ${formatMonth(month)}.`}</td></tr>}
       </tbody></table></div>
     </div>

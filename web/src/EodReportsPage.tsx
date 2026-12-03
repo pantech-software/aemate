@@ -2,14 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
 import type { Session } from './session';
-import { businessDate, businessMonth, formatDate, formatDateTime } from './dates';
-import { Empty, Modal, Notice, PageHeader, Shell } from './Shell';
+import { businessDate, businessMonth, formatDate, formatDateTime, formatMonth, periodRange, PERIOD_OPTIONS, type Period } from './dates';
+import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any; employee?: boolean };
 type Draft = { id?: string; reportDate: string; title: string; reportContent: string };
 
 const blank = (): Draft => ({ reportDate: businessDate(), title: '', reportContent: '' });
-const NO_FILTERS = { search: '', employeeId: '', date: '', month: '', status: '', source: '' };
+const NO_FILTERS = { search: '', employeeId: '', period: '' as '' | Period, day: '', month: '', status: '', source: '' };
+const EOD_PERIODS = [{ value: '', label: 'All dates' }, ...PERIOD_OPTIONS];
 const statusTag = (status: string) => <span className={`tag ${status === 'SUBMITTED' ? 'tag-good' : 'tag-warn'}`}>{status === 'SUBMITTED' ? 'Submitted' : 'Draft'}</span>;
 
 /** Debounced copy of a value, so typing in the search box does not send a request per keystroke. */
@@ -37,9 +38,14 @@ export default function EodReportsPage({ session, api, employee = false }: Props
   const search = useDebounced(filters.search);
   const query = useMemo(() => {
     const params = new URLSearchParams({ page: String(page), limit: '20' });
-    Object.entries({ ...filters, search }).forEach(([key, value]) => value && params.set(key, value));
+    const { period, day, month, ...rest } = { ...filters, search };
+    Object.entries(rest).forEach(([key, value]) => value && params.set(key, value));
+    if (period) {
+      const range = periodRange(period, day || businessDate(), month || businessMonth());
+      if (range.singleDay) params.set('date', range.from); else { params.set('from', range.from); params.set('to', range.to); }
+    }
     return `?${params}`;
-  }, [filters.employeeId, filters.date, filters.month, filters.status, filters.source, search, page]);
+  }, [filters.employeeId, filters.period, filters.day, filters.month, filters.status, filters.source, search, page]);
 
   const load = async () => {
     setLoading(true);
@@ -51,8 +57,8 @@ export default function EodReportsPage({ session, api, employee = false }: Props
   const filter = (patch: Partial<typeof NO_FILTERS>) => { setFilters(current => ({ ...current, ...patch })); setPage(1); };
 
   // Employee: write / continue a draft.
-  const editDraft = (report: any) => {
-    if (draft.reportContent.trim() && draft.id !== report.id && !window.confirm('Replace what you are writing with this draft?')) return;
+  const editDraft = async (report: any) => {
+    if (draft.reportContent.trim() && draft.id !== report.id && !await confirmDialog({ title: 'Open this draft?', message: 'What you are writing now has not been saved and will be replaced by this draft.', confirmLabel: 'Open draft', cancelLabel: 'Keep writing' })) return;
     setDraft({ id: report.id, reportDate: report.reportDate, title: report.title || '', reportContent: report.reportContent || '' });
     editor.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -68,7 +74,7 @@ export default function EodReportsPage({ session, api, employee = false }: Props
   };
 
   const remove = async (report: any) => {
-    if (!window.confirm(`Delete ${report.employeeName || report.employeeId}'s report for ${formatDate(report.reportDate)}?`)) return;
+    if (!await confirmDialog({ title: 'Delete this report?', message: `${report.employeeName || report.employeeId}'s report for ${formatDate(report.reportDate)} will be removed permanently.`, confirmLabel: 'Delete report', danger: true })) return;
     try { await api(`/admin/eod-reports/${report.id}`, { method: 'DELETE' }, session); setMessage('Report deleted.'); setViewing(null); await load(); } catch (e) { setError((e as Error).message); }
   };
 
@@ -91,12 +97,13 @@ export default function EodReportsPage({ session, api, employee = false }: Props
     </div>}
 
     <div className="card">
-      <div className="card-head"><h2>{employee ? 'My reports' : 'All reports'}</h2>{!loading && <span className="muted">{total} report{total === 1 ? '' : 's'}</span>}</div>
+      <div className="card-head"><h2>{employee ? 'My reports' : 'All reports'}</h2>{!loading && <span className="muted">{total} report{total === 1 ? '' : 's'}{filters.period ? ` · ${filters.period === 'day' ? formatDate(filters.day || businessDate(), { weekday: false }) : filters.period === 'pick-month' ? formatMonth(filters.month || businessMonth()) : EOD_PERIODS.find(option => option.value === filters.period)?.label.toLowerCase()}` : ''}</span>}</div>
       <div className="toolbar">
         {!employee && <label className="grow">Search<input type="search" value={filters.search} placeholder="Name or employee ID" onChange={event => filter({ search: event.target.value, employeeId: '' })} /></label>}
         {!employee && <label>Employee<SearchSelect label="Employee" value={filters.employeeId} onChange={value => filter({ employeeId: value, search: '' })} searchPlaceholder="Search name or ID" options={[{ value: '', label: 'All employees' }, ...employeeOptions(employees)]} /></label>}
-        <label>Date<DatePicker label="Date" placeholder="Any date" value={filters.date} max={businessDate()} onChange={value => filter({ date: value, month: '' })} /></label>
-        <label>Month<MonthPicker label="Month" placeholder="Any month" value={filters.month} max={businessMonth()} clearable onChange={value => filter({ month: value, date: '' })} /></label>
+        <label>Period<SearchSelect label="Period" value={filters.period} onChange={value => filter({ period: value as Period | '' })} options={EOD_PERIODS} /></label>
+        {filters.period === 'day' && <label>Day<DatePicker label="Day" value={filters.day || businessDate()} max={businessDate()} onChange={value => value && filter({ day: value })} /></label>}
+        {filters.period === 'pick-month' && <label>Month<MonthPicker label="Month" value={filters.month || businessMonth()} max={businessMonth()} onChange={value => filter({ month: value })} /></label>}
         <label>Status<SearchSelect label="Status" value={filters.status} onChange={value => filter({ status: value })} options={[{ value: '', label: 'All' }, { value: 'SUBMITTED', label: 'Submitted' }, { value: 'DRAFT', label: 'Draft' }]} /></label>
         {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && <div className="toolbar-buttons"><button className="small" onClick={() => filter(NO_FILTERS)}>Clear filters</button></div>}
       </div>

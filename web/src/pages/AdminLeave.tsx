@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { DatePicker } from '../DatePicker';
+import { DatePicker, MonthPicker } from '../DatePicker';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
 import { api, type Session } from '../session';
-import { businessDate, formatDate } from '../dates';
-import { Modal, Notice, PageHeader, Shell } from '../Shell';
+import { businessDate, businessMonth, formatDate, formatMonth } from '../dates';
+import { confirmDialog, Modal, Notice, PageHeader, Shell } from '../Shell';
 
 const LEAVE_TYPES = [['CASUAL', 'Casual'], ['SICK', 'Sick'], ['EARNED', 'Earned'], ['UNPAID', 'Unpaid'], ['OTHER', 'Other']];
 const statusTone: Record<string, string> = { APPROVED: 'tag-good', REJECTED: 'tag-bad', PENDING: 'tag-warn' };
+const dayCount = (value: number) => `${value} day${value === 1 ? '' : 's'}`;
+type Balances = { month: string; policyStartMonth: string; rows: Array<{ employeeId: string; name: string; opening: number | null; paid: number | null; unpaid: number | null; closing: number | null }> };
 
 export default function AdminLeave({ session }: { session: Session }) {
   const [leaves, setLeaves] = useState<any[]>([]);
@@ -19,6 +21,10 @@ export default function AdminLeave({ session }: { session: Session }) {
   const [form, setForm] = useState({ employeeId: '', leaveType: 'CASUAL', startDate: businessDate(), endDate: businessDate(), reason: '', status: 'APPROVED' });
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [balanceMonth, setBalanceMonth] = useState(businessMonth());
+  const [balances, setBalances] = useState<Balances | null>(null);
+  const [balanceSearch, setBalanceSearch] = useState('');
+  const [formBalance, setFormBalance] = useState<Balances['rows'][number] | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -27,12 +33,22 @@ export default function AdminLeave({ session }: { session: Session }) {
     if (status) params.set('status', status);
     try { setLeaves(await api(`/admin/leaves?${params}`, {}, session)); } catch (e) { setError((e as Error).message); } finally { setLoading(false); }
   };
+  const loadBalances = async () => { try { setBalances(await api(`/admin/leaves/balances?month=${balanceMonth}`, {}, session)); } catch (e) { setError(`Paid leave balances could not be loaded: ${(e as Error).message}`); } };
   useEffect(() => { void load(); }, [status]);
+  useEffect(() => { void loadBalances(); }, [balanceMonth]);
+  // Balance of the employee being given leave, in the month the leave starts.
+  useEffect(() => {
+    setFormBalance(null);
+    if (!creating || !form.employeeId || !form.startDate) return;
+    let current = true;
+    api(`/admin/leaves/balances?month=${form.startDate.slice(0, 7)}`, {}, session).then((result: Balances) => { if (current) setFormBalance(result.rows.find(row => row.employeeId === form.employeeId) ?? null); }).catch(() => undefined);
+    return () => { current = false; };
+  }, [creating, form.employeeId, form.startDate.slice(0, 7)]);
   useEffect(() => { void api('/admin/employees', {}, session).then(rows => setEmployees(rows.filter((row: any) => row.status === 'ACTIVE'))).catch(e => setError(`Employees could not be loaded: ${e.message}`)); }, []);
 
-  const act = async (id: string, task: () => Promise<void>) => { setBusyAction(id); setMessage(''); setError(''); try { await task(); await load(); } catch (e) { setError((e as Error).message); } finally { setBusyAction(null); } };
+  const act = async (id: string, task: () => Promise<void>) => { setBusyAction(id); setMessage(''); setError(''); try { await task(); await Promise.all([load(), loadBalances()]); } catch (e) { setError((e as Error).message); } finally { setBusyAction(null); } };
   const decide = (leave: any, next: 'APPROVED' | 'REJECTED') => act(`${leave._id}:${next}`, async () => { await api(`/admin/leaves/${leave._id}`, { method: 'PATCH', body: JSON.stringify({ status: next }) }, session); setMessage(`Leave for ${leave.employeeName} ${next === 'APPROVED' ? 'approved' : 'rejected'}.`); });
-  const remove = (leave: any) => { if (window.confirm(`Delete this leave record for ${leave.employeeName}?`)) void act(`${leave._id}:delete`, async () => { await api(`/admin/leaves/${leave._id}`, { method: 'DELETE' }, session); setMessage('Leave record deleted.'); }); };
+  const remove = async (leave: any) => { if (await confirmDialog({ title: 'Delete this leave?', message: `${leave.employeeName}'s ${String(leave.leaveType).toLowerCase()} leave from ${formatDate(leave.startDate, { weekday: false })}${leave.endDate !== leave.startDate ? ` to ${formatDate(leave.endDate, { weekday: false })}` : ''} will be removed.${leave.status === 'APPROVED' ? ' Payroll for that month will need to be reviewed again.' : ''}`, confirmLabel: 'Delete leave', danger: true })) void act(`${leave._id}:delete`, async () => { await api(`/admin/leaves/${leave._id}`, { method: 'DELETE' }, session); setMessage('Leave record deleted.'); }); };
   const create = (event: React.FormEvent) => { event.preventDefault(); void act('create', async () => {
     if (form.endDate < form.startDate) throw new Error('The end date must be on or after the start date.');
     await api('/admin/leaves', { method: 'POST', body: JSON.stringify(form) }, session);
@@ -52,17 +68,38 @@ export default function AdminLeave({ session }: { session: Session }) {
       <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead><tbody>
         {loading ? <tr><td colSpan={7}>Loading…</td></tr> : leaves.length ? leaves.map(leave => <tr key={leave._id}>
           <td data-label="Employee"><strong>{leave.employeeName}</strong><br /><small className="muted">{leave.employeeId}</small></td>
-          <td data-label="Type">{leave.leaveType}</td>
+          <td data-label="Type">{Object.fromEntries(LEAVE_TYPES)[leave.leaveType] ?? leave.leaveType} leave</td>
           <td data-label="Dates">{formatDate(leave.startDate, { weekday: false })}{leave.endDate !== leave.startDate ? ` – ${formatDate(leave.endDate, { weekday: false })}` : ''}</td>
           <td data-label="Days">{leave.days}</td>
-          <td data-label="Reason">{leave.reason || '--'}</td>
-          <td data-label="Status"><span className={`tag ${statusTone[leave.status] ?? ''}`}>{leave.status}</span></td>
+          <td data-label="Reason" className="cell-wide">{leave.reason || '--'}</td>
+          <td data-label="Status" className="cell-badge"><span className={`tag ${statusTone[leave.status] ?? ''}`}>{leave.status}</span></td>
           <td data-label="Actions"><div className="row-actions">
             {leave.status === 'PENDING' && <><button className="small primary" disabled={!!busyAction} onClick={() => void decide(leave, 'APPROVED')}>{busyAction === `${leave._id}:APPROVED` ? 'Approving…' : 'Approve'}</button><button className="small" disabled={!!busyAction} onClick={() => void decide(leave, 'REJECTED')}>{busyAction === `${leave._id}:REJECTED` ? 'Rejecting…' : 'Reject'}</button></>}
             <button className="small danger" disabled={!!busyAction} onClick={() => remove(leave)}>Delete</button>
           </div></td>
         </tr>) : <tr><td colSpan={7}>No leave records{status ? ` with status ${status.toLowerCase()}` : ''}.</td></tr>}
       </tbody></table></div>
+    </div>
+    <div className="card">
+      <div className="balance-head">
+        <div><h2>Paid leave balance</h2><p className="muted">1 paid day earned each month · unused days carry forward · extra leave is LOP</p></div>
+        <label>Month<MonthPicker label="Month" value={balanceMonth} onChange={setBalanceMonth} /></label>
+        <label className="balance-search">Search<input type="search" value={balanceSearch} onChange={event => setBalanceSearch(event.target.value)} placeholder="Employee name or ID" /></label>
+      </div>
+      {!balances ? <p className="muted">Loading…</p>
+        : balances.month < balances.policyStartMonth ? <p className="muted">The paid leave limit starts in {formatMonth(balances.policyStartMonth)}. Before that, all leave except "Unpaid" was paid.</p>
+        : (() => {
+          const query = balanceSearch.trim().toLowerCase();
+          const shown = balances.rows.filter(row => !query || `${row.employeeId} ${row.name}`.toLowerCase().includes(query));
+          return shown.length ? <><p className="muted balance-count">{query ? `${shown.length} of ${balances.rows.length} employees` : `${balances.rows.length} employees`}</p><ul className="balance-list">{shown.map(row => <li key={row.employeeId}>
+            <div className="balance-who"><strong>{row.name}</strong><span className="muted">{row.employeeId}{row.opening !== null ? ` · ${dayCount(row.opening)} available` : ''}</span></div>
+            <div className="balance-tags">
+              {!!row.paid && <span className="tag tag-good">{row.paid} taken</span>}
+              {!!row.unpaid && <span className="tag tag-bad">{row.unpaid} LOP</span>}
+            </div>
+            <div className="balance-left"><strong className={row.closing === 0 ? 'muted' : ''}>{row.closing ?? '--'}</strong><span className="muted">left</span></div>
+          </li>)}</ul></> : <p className="muted">No employees match "{balanceSearch.trim()}".</p>;
+        })()}
     </div>
     {creating && <Modal title="Record leave" eyebrow="LEAVE" onClose={() => setCreating(false)}>
       <form className="form-grid" onSubmit={create}>
@@ -71,6 +108,7 @@ export default function AdminLeave({ session }: { session: Session }) {
         <label>Status<SearchSelect label="Status" value={form.status} onChange={status => setForm({ ...form, status })} options={[{ value: 'APPROVED', label: 'Approved' }, { value: 'PENDING', label: 'Pending' }]} /></label>
         <label>From<DatePicker label="From" value={form.startDate} onChange={value => setForm({ ...form, startDate: value, endDate: !form.endDate || form.endDate < value ? value : form.endDate })} required /></label>
         <label>To<DatePicker label="To" value={form.endDate} min={form.startDate} rangeStart={form.startDate} onChange={value => setForm({ ...form, endDate: value })} required /></label>
+        {formBalance && formBalance.closing !== null && form.leaveType !== 'UNPAID' && <p className="muted span-all">{formBalance.name} has {dayCount(formBalance.closing)} of paid leave left in {formatMonth(form.startDate.slice(0, 7))}. Leave days beyond that are LOP.</p>}
         <label className="span-all">Reason<input value={form.reason} onChange={event => setForm({ ...form, reason: event.target.value })} placeholder="Optional" /></label>
         <Notice kind="error">{error}</Notice>
         <div className="form-actions span-all"><button type="button" onClick={() => setCreating(false)}>Cancel</button><button className="primary" type="submit" disabled={busyAction === 'create'}>{busyAction === 'create' ? 'Saving…' : 'Save leave'}</button></div>

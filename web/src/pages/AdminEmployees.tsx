@@ -2,7 +2,7 @@ import { businessDate } from '../dates';
 import { DatePicker } from '../DatePicker';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, type Session } from '../session';
-import { Modal, Notice, PageHeader, PasswordInput, Shell } from '../Shell';
+import { confirmDialog, Modal, Notice, PageHeader, PasswordInput, Shell } from '../Shell';
 
 const blankForm = { employeeId: '', name: '', email: '', phone: '', department: '', designation: '', joiningDate: businessDate() };
 
@@ -36,17 +36,19 @@ export default function AdminEmployees({ session }: { session: Session }) {
   }); };
   const save = (event: React.FormEvent) => { event.preventDefault(); void run(async () => {
     const nextId = editing.employeeId.trim().toUpperCase();
-    if (nextId !== editing.originalEmployeeId && !window.confirm(`Change employee ID ${editing.originalEmployeeId} to ${nextId}? All their records will move to the new ID and they will sign in with ${nextId}.`)) return;
+    if (nextId !== editing.originalEmployeeId && !await confirmDialog({ title: `Change ID to ${nextId}?`, message: `All of ${editing.name}'s records move from ${editing.originalEmployeeId} to ${nextId}, and they will sign in with ${nextId} from now on.`, confirmLabel: 'Change ID' })) return;
     await api(`/admin/employees/${encodeURIComponent(editing.originalEmployeeId)}`, { method: 'PATCH', body: JSON.stringify({ employeeId: nextId, name: editing.name.trim(), email: editing.email || '', phone: editing.phone || '', department: editing.department || '', designation: editing.designation || '', ...(editing.joiningDate ? { joiningDate: String(editing.joiningDate).slice(0, 10) } : {}) }) }, session);
     setEditing(null); setMessage('Employee updated.'); await load();
   }); };
-  const toggleStatus = (employee: any) => {
+  const toggleStatus = async (employee: any) => {
     const disabling = employee.status === 'ACTIVE';
-    if (!window.confirm(disabling ? `Disable ${employee.name}? They will be signed out immediately and cannot sign in or punch.` : `Re-enable ${employee.name}?`)) return;
+    if (!await confirmDialog(disabling
+      ? { title: `Disable ${employee.name}?`, message: 'They are signed out on every device straight away and can no longer sign in or punch. Their history is kept, and you can re-enable them later.', confirmLabel: 'Disable', danger: true }
+      : { title: `Re-enable ${employee.name}?`, message: 'They will be able to sign in and punch again.', confirmLabel: 'Re-enable' })) return;
     void run(async () => { await api(`/admin/employees/${encodeURIComponent(employee.employeeId)}/status`, { method: 'PATCH', body: JSON.stringify({ status: disabling ? 'DISABLED' : 'ACTIVE' }) }, session); setMessage(`${employee.name} ${disabling ? 'disabled' : 're-enabled'}.`); await load(); });
   };
-  const remove = (employee: any) => {
-    if (!window.confirm(`Permanently delete ${employee.name} (${employee.employeeId})? Their login is removed; attendance, EOD and payroll history are kept. Consider disabling instead.`)) return;
+  const remove = async (employee: any) => {
+    if (!await confirmDialog({ title: `Delete ${employee.name}?`, message: `${employee.employeeId}'s login is removed permanently. Attendance, EOD and payroll history are kept. If they have left, disabling is usually better.`, confirmLabel: 'Delete employee', danger: true })) return;
     void run(async () => { await api(`/admin/employees/${encodeURIComponent(employee.employeeId)}`, { method: 'DELETE' }, session); setMessage('Employee deleted.'); await load(); });
   };
   const resetPassword = (event: React.FormEvent) => { event.preventDefault(); void run(async () => {
@@ -72,8 +74,8 @@ export default function AdminEmployees({ session }: { session: Session }) {
         {loading ? <tr><td colSpan={5}>Loading…</td></tr> : visible.length ? visible.map(employee => <tr key={employee.employeeId}>
           <td data-label="Employee"><strong>{employee.name}</strong><br /><small className="muted">{employee.employeeId}{employee.designation ? ` · ${employee.designation}` : ''}</small></td>
           <td data-label="Department">{employee.department || '--'}</td>
-          <td data-label="Contact">{employee.email || employee.phone ? <>{employee.email}{employee.email && employee.phone ? <br /> : null}{employee.phone}</> : '--'}</td>
-          <td data-label="Status"><span className={`tag ${employee.status === 'ACTIVE' ? 'tag-good' : 'tag-bad'}`}>{employee.status}</span></td>
+          <td data-label="Contact" className="cell-wide">{employee.email || employee.phone ? <>{employee.email}{employee.email && employee.phone ? <br /> : null}{employee.phone}</> : '--'}</td>
+          <td data-label="Status" className="cell-badge"><span className={`tag ${employee.status === 'ACTIVE' ? 'tag-good' : 'tag-bad'}`}>{employee.status}</span></td>
           <td data-label="Actions"><div className="row-actions">
             <button className="small" onClick={() => setEditing({ ...employee, originalEmployeeId: employee.employeeId })}>Edit</button>
             <button className="small" onClick={() => { setError(''); setTemporaryPassword(''); setPasswordFor(employee); }} disabled={employee.status !== 'ACTIVE'} title={employee.status !== 'ACTIVE' ? 'Enable the employee first' : undefined}>Reset password</button>

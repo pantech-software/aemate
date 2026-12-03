@@ -3,7 +3,7 @@ import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
 import { ApiError, downloadFile, type Session } from './session';
 import { businessMonth, daysInMonth, formatMonth } from './dates';
-import { Empty, Modal, Notice, PageHeader, Shell } from './Shell';
+import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any };
 
@@ -106,12 +106,12 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
       setMessage(action === 'approve' ? 'Approved. Publish it to make the slip visible to the employee.' : 'Published. The employee can now download this slip.');
       await load();
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'REVIEW_REQUIRED' && window.confirm(`${e.message}\n\nApprove anyway?`)) { setBusyRow(''); return transition(row, action, true); }
+      if (e instanceof ApiError && e.code === 'REVIEW_REQUIRED' && await confirmDialog({ title: 'This payroll needs review', message: e.message, confirmLabel: 'Approve anyway' })) { setBusyRow(''); return transition(row, action, true); }
       setError((e as Error).message);
     } finally { setBusyRow(''); }
   };
   const remove = async (row: any) => {
-    if (!window.confirm(`Delete the ${formatMonth(row.period)} salary slip for ${row.employeeSnapshot?.name || row.employeeId}?${row.status === 'PUBLISHED' ? ' The employee will no longer see it.' : ''}`)) return;
+    if (!await confirmDialog({ title: 'Delete this salary slip?', message: `The ${formatMonth(row.period)} slip for ${row.employeeSnapshot?.name || row.employeeId} will be removed.${row.status === 'PUBLISHED' ? ' The employee will no longer see it.' : ''}`, confirmLabel: 'Delete slip', danger: true })) return;
     setBusyRow(row._id); setError('');
     try { await api(`/admin/payroll/${row._id}`, { method: 'DELETE' }, session); setMessage('Salary slip deleted.'); await load(); } catch (e) { setError((e as Error).message); } finally { setBusyRow(''); }
   };
@@ -141,7 +141,8 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
           <div><span>Present</span><strong>{preview.attendance.presentDays ?? preview.attendance.present ?? 0}</strong></div>
           <div><span>Working days</span><strong>{preview.attendance.totalWorkingDays ?? 0}</strong></div>
           <div><span>Paid leave</span><strong>{preview.attendance.paidLeaveDays ?? 0}</strong></div>
-          <div><span>Late marks</span><strong>{preview.attendance.lateMarks ?? 0}</strong></div>
+          <div><span>Late marks</span><strong>{preview.attendance.lateMarks ?? 0}</strong>{preview.attendance.lateAdjustment ? <small className="bad">{preview.attendance.lateAdjustment === 1 ? '= 1 day LOP' : '= ½ day LOP'}</small> : null}</div>
+          <div><span>Half days</span><strong>{preview.attendance.halfDayMarks ?? 0}</strong></div>
           <div><span>LOP days</span><strong className={lop ? 'bad' : ''}>{lop}</strong></div>
         </div>
         {preview.requiresAttendanceReview && <Notice kind="warning">{preview.attendance.incompleteAttendanceDays} day(s) have a punch-in without a punch-out. Correct them in Attendance before generating.</Notice>}
@@ -164,13 +165,13 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
     <div className="card">
       <div className="card-head"><h2>{formatMonth(period)}</h2>{rows.length > 0 && <span className="muted">{rows.length} slip{rows.length === 1 ? '' : 's'} · gross {money('INR', totals.gross)} · net {money('INR', totals.net)}</span>}</div>
       {!loaded ? <Empty>Loading…</Empty> : rows.length ? <div className="table-wrap"><table className="responsive-table"><thead><tr><th>Employee</th><th>Attendance</th><th>Gross</th><th>LOP</th><th>Deductions</th><th>Net pay</th><th>Status</th><th /></tr></thead><tbody>{rows.map(row => <tr key={row._id}>
-        <td data-label="Employee"><strong>{row.employeeSnapshot?.name || row.employeeId}</strong><br /><small className="muted">{row.employeeId}</small></td>
+        <td data-label="Employee"><strong>{row.employeeSnapshot?.name || row.employeeId}</strong><br /><small className="muted">{row.employeeId}</small>{row.reviewRequired && <small className="bad"> · Needs review</small>}</td>
         <td data-label="Attendance">{row.presentDays ?? 0} / {row.workingDays ?? 0} days</td>
         <td data-label="Gross">{money(row.currency, row.grossEarnings)}</td>
         <td data-label="LOP">{num(row.lopDays)} d · {money(row.currency, row.lopDeduction)}</td>
         <td data-label="Deductions">{money(row.currency, row.totalDeductions)}</td>
         <td data-label="Net pay"><strong>{money(row.currency, row.netSalary)}</strong></td>
-        <td data-label="Status"><span className={`tag ${STATUS_TAG[row.status] ?? ''}`}>{STATUS_LABEL[row.status] ?? row.status}</span>{row.reviewRequired && <><br /><small className="bad">Needs review</small></>}</td>
+        <td data-label="Status" className="cell-badge"><span className={`tag ${STATUS_TAG[row.status] ?? ''}`}>{STATUS_LABEL[row.status] ?? row.status}</span></td>
         <td data-label=""><span className="row-actions">
           {row.status === 'GENERATED' && <button className="small primary" disabled={busyRow === row._id} onClick={() => void transition(row, 'approve')}>Approve</button>}
           {row.status === 'APPROVED' && <button className="small primary" disabled={busyRow === row._id} onClick={() => void transition(row, 'publish')}>Publish</button>}

@@ -149,7 +149,7 @@ export default function EmployeeDashboard({ session }: { session: Session }) {
       <div className="card-head"><h2>Last 7 days</h2><a className="link" href="#employee-history">Full history →</a></div>
       {recent.length ? <ul className="day-list">{recent.map(record => <li key={record.date}>
         <div><strong>{formatDate(record.date)}</strong><span className="muted">{formatTime(record.punchIn?.timestamp)} – {formatTime(record.punchOut?.timestamp)}</span></div>
-        <div className="day-list-right"><span className="tag">{record.punchIn && !record.punchOut && record.date !== businessDate(now) ? 'NO PUNCH OUT' : (record.status || '--').replace('_', ' ')}</span><span className="muted">{record.totalWorkingMinutes ? formatDuration(record.totalWorkingMinutes) : ''}</span></div>
+        <div className="day-list-right"><span className={`tag ${record.punchIn && !record.punchOut && record.date !== businessDate(now) ? 'tag-bad' : ({ PRESENT: 'tag-good', LATE: 'tag-warn', HALF_DAY: 'tag-warn', EARLY_LEAVE: 'tag-warn', ABSENT: 'tag-bad' } as Record<string, string>)[record.status] ?? ''}`}>{record.punchIn && !record.punchOut && record.date !== businessDate(now) ? 'NO PUNCH OUT' : (record.status || '--').replace('_', ' ')}</span><span className="muted">{record.totalWorkingMinutes ? formatDuration(record.totalWorkingMinutes) : ''}</span></div>
       </li>)}</ul> : <p className="muted">{loaded ? 'No attendance recorded yet.' : 'Loading…'}</p>}
     </div>
   </Shell>;

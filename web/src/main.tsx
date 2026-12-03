@@ -14,7 +14,6 @@ import AdminAttendance from './pages/AdminAttendance';
 import AdminLeave from './pages/AdminLeave';
 import AdminOffice from './pages/AdminOffice';
 import AdminReports from './pages/AdminReports';
-import AdminAudit from './pages/AdminAudit';
 import EmployeeLeavePage from './EmployeeLeavePage';
 import EodReportsPage from './EodReportsPage';
 import PayrollPage from './PayrollPages';
@@ -109,7 +108,6 @@ function AdminWorkspace({ session }: { session: Session }) {
     case 'announcements': return <AdminAnnouncementPage {...legacy} />;
     case 'reports': return <AdminReports session={session} />;
     case 'office': return <AdminOffice session={session} />;
-    case 'audit': return session.role === 'SUPER_ADMIN' ? <AdminAudit session={session} /> : <NotFound session={session} />;
     case 'change-password': return <ChangePasswordPage session={session} />;
     default: return <NotFound session={session} />;
   }
