@@ -35,7 +35,10 @@ export const Announcement = mongoose.model('Announcement', new Schema({
   createdBy: String,
   updatedBy: String,
   publishedBy: String,
-  archivedBy: String
+  archivedBy: String,
+  // When the phone notification for this announcement was sent (it is sent once), and what it reached.
+  pushSentAt: Date,
+  pushStats: { employees: Number, devices: Number, delivered: Number, failed: Number, removed: Number, skipped: String }
 }, base).index({ status: 1, publishAt: 1, expiresAt: 1 }).index({ officeIds: 1 }).index({ departments: 1 }));
 export const Notification = mongoose.model('Notification', new Schema({
   employeeId: { type: String, required: true },
@@ -78,3 +81,13 @@ export const PayrollRecord = mongoose.model('PayrollRecord', new Schema({
   totalCalendarDays: Number, weeklyOffDays: Number, workingDays: Number, presentDays: Number, absentDays: Number, halfDays: Number, lateMarks: Number, compensatedLateMinutes: Number, uncompensatedLateMinutes: Number, paidLeaveDays: Number, unpaidLeaveDays: Number, holidayDays: Number, incompleteAttendanceDays: Number, lopDays: Number, dailySalary: payrollComponent, lopDeduction: payrollComponent,
   attendanceSnapshot: Schema.Types.Mixed, payableDays: Number, salarySlipReference: String, generatedAt: Date, approvedAt: Date, publishedAt: Date, approvedBy: String, publishedBy: String
 }, base).index({ employeeId: 1, period: 1 }, { unique: true }).index({ period: 1, status: 1 }));
+
+// A phone or browser that receives notifications for an employee. `key` is the web push endpoint or the Expo push token.
+// One device belongs to one employee at a time: signing in as someone else on the same phone moves it.
+export const PushDevice = mongoose.model('PushDevice', new Schema({
+  employeeId: { type: String, required: true, index: true },
+  kind: { type: String, enum: ['web', 'expo'], required: true },
+  key: { type: String, required: true, unique: true },
+  subscription: Schema.Types.Mixed,
+  userAgent: String
+}, base));

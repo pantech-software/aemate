@@ -5,6 +5,7 @@ import type { Session } from './session';
 import { businessDate, formatDate, formatDateTime, istInputToIso, isoToIstInput } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 import { markAnnouncementSeen, OPEN_ANNOUNCEMENT_EVENT, takeAnnouncementToOpen } from './NotificationBell';
+import { PushPrompt } from './PushPrompt';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any };
 
@@ -126,6 +127,7 @@ export function EmployeeAnnouncementPage({ session, api }: Props) {
   return <Shell title="Announcements" session={session}>
     <PageHeader eyebrow="OFFICE NEWS" title="Announcements" subtitle={!loaded ? 'Notices from the office.' : unread ? `You have ${unread} new notice${unread === 1 ? '' : 's'}.` : items.length ? 'You are all caught up.' : 'Notices from the office.'} />
     <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
+    <PushPrompt session={session} />
     {!loaded ? <div className="card"><Empty>Loading…</Empty></div>
       : !items.length ? <div className="card notice-empty"><span className="notice-icon big" aria-hidden="true"><MegaphoneIcon /></span><strong>No announcements yet</strong><p className="muted">Notices from the office will appear here, and the bell at the top will tell you when a new one arrives.</p></div>
       : <>
@@ -164,6 +166,20 @@ function relativeDate(value: string) {
 
 /** True when a text is mostly capital letters (hard to read in a notice). */
 const shouting = (text = '') => { const letters = text.replace(/[^A-Za-z]/g, ''); return letters.length >= 12 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.7; };
+
+/** Admin: what the phone notification for a published announcement reached. */
+function PushOutcome({ item }: { item: any }) {
+  const stats = item.pushStats;
+  const scheduled = item.publishAt && new Date(item.publishAt) > new Date();
+  const text = scheduled ? 'Phone notification will be sent at the scheduled time'
+    : !item.pushSentAt ? 'Phone notification is being sent…'
+    : stats?.skipped === 'TOO_OLD' ? 'No phone notification (published before notifications were on)'
+    : !stats ? `Phone notification sent ${formatDateTime(item.pushSentAt)}`
+    : !stats.devices ? `Phone notification: none of the ${stats.employees} employee${stats.employees === 1 ? '' : 's'} have notifications on yet`
+    : `Phone notification sent to ${stats.delivered} of ${stats.devices} device${stats.devices === 1 ? '' : 's'} · ${stats.employees} employee${stats.employees === 1 ? '' : 's'} targeted${stats.failed ? ` · ${stats.failed} failed` : ''}`;
+  const tone = stats?.failed ? 'warn-text' : stats?.delivered ? 'good' : 'muted';
+  return <small className={`push-outcome ${tone}`}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10a6 6 0 0 1 12 0c0 4.2 1.4 6 2.2 6.8a.5.5 0 0 1-.35.85H4.15a.5.5 0 0 1-.35-.85C4.6 16 6 14.2 6 10Z" /><path d="M10 20.5a2.2 2.2 0 0 0 4 0" /></svg>{text}</small>;
+}
 
 // ---- admin: holidays -------------------------------------------------------
 
@@ -243,7 +259,19 @@ export function AdminAnnouncementPage({ session, api }: Props) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const load = async () => { setItems((await api(`/admin/announcements${status ? `?status=${status}` : ''}`, {}, session)) ?? []); setLoaded(true); };
+  const [reach, setReach] = useState<any>(null);
+  const load = async () => {
+    const list = (await api(`/admin/announcements${status ? `?status=${status}` : ''}`, {}, session)) ?? [];
+    setItems(list); setLoaded(true);
+    api('/admin/push/reach', {}, session).then(setReach).catch(() => setReach(null));
+  };
+  // Just published: the phone notification goes out within seconds; show its result when it is in.
+  useEffect(() => {
+    const now = new Date();
+    if (!items.some(item => item.status === 'PUBLISHED' && !item.pushStats && (!item.publishAt || new Date(item.publishAt) <= now) && (!item.expiresAt || new Date(item.expiresAt) > now))) return;
+    const timer = window.setTimeout(() => void load().catch(() => undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [items]);
   useEffect(() => { void load().catch(e => { setError(e.message); setLoaded(true); }); }, [status]);
 
   const set = (patch: any) => setEditing({ ...editing, ...patch });
@@ -266,6 +294,7 @@ export function AdminAnnouncementPage({ session, api }: Props) {
 
   return <Shell title="Announcements" session={session}>
     <PageHeader eyebrow="ADMINISTRATION" title="Announcements" subtitle="Write a notice, then publish it to all employees." actions={<button className="primary" onClick={() => setEditing({ title: '', body: '', publishAt: '', expiresAt: '' })}>New announcement</button>} />
+    {reach && <p className={`push-reach ${reach.webPushConfigured ? 'muted' : 'warn-text'}`}>{!reach.webPushConfigured ? 'Phone notifications for the web app are off: set the VAPID keys on the server. ' : ''}Phone notifications reach {reach.employeesReachable} of {reach.activeEmployees} active employee{reach.activeEmployees === 1 ? '' : 's'} ({reach.devices} device{reach.devices === 1 ? '' : 's'}: {reach.webDevices} web, {reach.appDevices} app).</p>}
     <Notice kind="success" onClose={() => setMessage('')}>{message}</Notice>
     <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
 
@@ -276,6 +305,7 @@ export function AdminAnnouncementPage({ session, api }: Props) {
           <strong>{item.title}</strong>
           <span className="muted">{item.body.length > 160 ? `${item.body.slice(0, 160)}…` : item.body}</span>
           <small className="muted">{item.status === 'DRAFT' ? (item.publishAt ? `Scheduled for ${formatDateTime(item.publishAt)}` : `Created ${formatDateTime(item.createdAt)}`) : `Published ${formatDateTime(item.publishAt)}`}{item.expiresAt ? ` · expires ${formatDateTime(item.expiresAt)}` : ''}</small>
+          {item.status === 'PUBLISHED' && <PushOutcome item={item} />}
         </div>
         <div className="announcement-side">
           {statusTag(item.status === 'PUBLISHED' && item.expiresAt && new Date(item.expiresAt) <= new Date() ? 'EXPIRED' : item.status)}

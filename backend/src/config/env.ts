@@ -35,6 +35,14 @@ const schema = z.object({
   // First month (YYYY-MM) of the paid leave policy: 1 paid leave day per month, unused days carry
   // forward, leave beyond the balance is LOP. Earlier months keep the old rule (all non-unpaid leave paid).
   PAID_LEAVE_START_MONTH: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'PAID_LEAVE_START_MONTH must use YYYY-MM').default('2026-12'),
+  // Phone notifications. Web push (installed web app / browser) needs a VAPID key pair: generate one with
+  // `npx web-push generate-vapid-keys`. Without the keys, web push is off; everything else works.
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  // Contact for the push services: "mailto:you@company.com" or the https web address. Defaults to the https WEB_ORIGIN.
+  VAPID_SUBJECT: z.string().regex(/^(mailto:|https:\/\/)/, 'VAPID_SUBJECT must start with mailto: or https://').optional(),
+  // Optional: only needed if "enhanced push security" is turned on for the Expo project.
+  EXPO_ACCESS_TOKEN: z.string().optional(),
   // IANA timezone used for attendance dates, EOD dates and payroll months.
   APP_TIMEZONE: z.string().default('Asia/Kolkata').refine(value => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, { message: 'APP_TIMEZONE must be a valid IANA timezone' })
 });

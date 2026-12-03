@@ -2,6 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { clearSession, type Session } from './session';
 import { Logo } from './Logo';
 import { NotificationBell } from './NotificationBell';
+import { forgetPushDevice, syncPush } from './push';
+
+// Once per signed-in employee per page load: keep this device registered for notifications (asks nothing).
+let pushSyncedFor = '';
 
 export type NavItem = { page: string; label: string; superAdminOnly?: boolean };
 
@@ -76,7 +80,13 @@ export function Shell({ title, session, children }: { title: string; session: Se
       desktop.removeEventListener('change', onWide);
     };
   }, [menuOpen]);
-  const signOut = async () => { if (await confirmDialog({ title: 'Sign out?', message: 'You will need to sign in again to use AE Global Attendance on this device.', confirmLabel: 'Sign out' })) clearSession(); };
+  const signOut = async () => { if (await confirmDialog({ title: 'Sign out?', message: 'You will need to sign in again to use AE Global Attendance on this device.', confirmLabel: 'Sign out' })) { await forgetPushDevice(session); clearSession(); } };
+  useEffect(() => {
+    const id = `${session.role}:${session.employeeId ?? session.loginId}`;
+    if (session.role !== 'EMPLOYEE' || pushSyncedFor === id) return;
+    pushSyncedFor = id;
+    void syncPush(session);
+  }, [session.employeeId]);
   const who = session.name || session.employeeId || session.loginId || roleLabel(session);
   return <div className="app">
     <header className="topbar">

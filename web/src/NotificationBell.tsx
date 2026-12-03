@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type Session } from './session';
 import { formatDateTime } from './dates';
+import { PushPrompt } from './PushPrompt';
+import { ANNOUNCEMENT_PUSH_EVENT } from './push';
 
 // One shared list of the employee's announcements, so every page's top bar shows the same unread count
 // without fetching again on each navigation.
@@ -51,7 +53,9 @@ export function NotificationBell({ session }: { session: Session }) {
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void refreshAnnouncements(session, true); }, REFRESH_MS);
     const onVisible = () => { if (document.visibilityState === 'visible') void refreshAnnouncements(session); };
     document.addEventListener('visibilitychange', onVisible);
-    return () => { listeners.delete(update); window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+    const onPush = () => void refreshAnnouncements(session, true);
+    window.addEventListener(ANNOUNCEMENT_PUSH_EVENT, onPush);
+    return () => { listeners.delete(update); window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener(ANNOUNCEMENT_PUSH_EVENT, onPush); };
   }, []);
 
   useEffect(() => {
@@ -99,6 +103,7 @@ export function NotificationBell({ session }: { session: Session }) {
           </span>
         </button>
       </li>)}</ul> : <p className="bell-empty">You're all caught up. New announcements will show here.</p>}
+      <PushPrompt session={session} compact />
       <a className="bell-all" href="#employee-announcements" onClick={() => setOpen(false)}>View all announcements</a>
     </div>}
   </div>;

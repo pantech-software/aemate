@@ -688,3 +688,21 @@ body.menu-locked { position: fixed; left: 0; right: 0; overflow: hidden; }
 .notice-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15.5px; line-height: 1.7; color: var(--text); padding: 16px; border-radius: 12px; background: var(--surface-2); border-left: 3px solid var(--brand); max-height: 55vh; overflow-y: auto; }
 .notice-done { justify-self: end; min-width: 120px; }
 @media (max-width: 800px) { .notice-done { justify-self: stretch; min-height: 48px; font-size: 15px; } }
+
+/* Turn on phone notifications */
+.push-prompt { display: flex; align-items: center; gap: 12px; padding: 14px 16px; margin-bottom: 16px; border-radius: 14px; border: 1px solid var(--brand); background: linear-gradient(0deg, var(--brand-soft), var(--brand-soft)), var(--surface); }
+.push-prompt.blocked { border-color: var(--warn); background: linear-gradient(0deg, var(--warn-soft), var(--warn-soft)), var(--surface); }
+.push-prompt-icon { flex: none; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--brand); color: #fff; }
+.push-prompt.blocked .push-prompt-icon { background: var(--warn); color: #1b1300; }
+.push-prompt-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.push-prompt-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.push-prompt-text strong { font-size: 14px; }
+.push-prompt-text span { font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.push-prompt button { flex: none; }
+.push-prompt.compact { margin: 0; border-radius: 0; border: 0; border-top: 1px solid var(--border); padding: 12px 14px; }
+.push-prompt.compact .push-prompt-icon { width: 32px; height: 32px; border-radius: 9px; }
+
+/* Admin: phone notification outcome on an announcement */
+.push-outcome { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.push-outcome svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.push-reach { margin: 0 0 14px; font-size: 13px; }

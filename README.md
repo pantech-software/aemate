@@ -55,3 +55,10 @@ Attendance, leave, EOD reporting and payroll for AE Global. One web app (React P
 
 - GPS readings come from the employee's device; location-only attendance cannot fully stop a determined person from faking their location. Laptops have no GPS chip, so their location comes from Wi-Fi.
 - Face/liveness verification is not active (the `biometric/` service is not deployed and its API routes have been removed).
+
+## Phone notifications (announcements)
+
+When an announcement goes live (published now, or at its scheduled time) every targeted employee gets a phone notification; tapping it opens the announcement. Each announcement is sent once. Employees turn notifications on from the bell or the Announcements page; signing out stops them on that device.
+
+- **Installed web app / browser** (Android, desktop, and iPhone when the app is added to the Home Screen, iOS 16.4+): set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` on the API. Generate the pair once with `npx web-push generate-vapid-keys` and keep it: a new pair makes every phone turn notifications on again.
+- **Mobile app (Expo)**: run `eas init` in `mobile/` once (adds the project id), add Android push credentials with `eas credentials` (Firebase FCM v1 key), and build again with `eas build`. iOS push keys are created by EAS during the build.

@@ -21,13 +21,22 @@
         {
           "locationWhenInUsePermission": "AE Global Attendance uses your location only when you punch in or out, to confirm you are at the office."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#2468db",
+          "defaultChannel": "announcements"
+        }
       ]
     ],
     "android": {
       "package": "com.aeglobal.attendance",
       "permissions": [
         "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "ACCESS_COARSE_LOCATION",
+        "POST_NOTIFICATIONS"
       ],
       "blockedPermissions": [
         "android.permission.CAMERA",

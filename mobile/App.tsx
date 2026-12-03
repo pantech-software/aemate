@@ -12,11 +12,31 @@ import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+import Constants from 'expo-constants';
 
 const WEB_URL = (process.env.EXPO_PUBLIC_WEB_URL ?? '').replace(/\/$/, '');
 const WEB_ORIGIN = (() => { try { return new URL(WEB_URL).origin; } catch { return ''; } })();
 
 type DownloadMessage = { type: 'download'; filename: string; mimeType: string; base64: string };
+type PushRegisterMessage = { type: 'push-register'; ask?: boolean };
+
+// Announcements arrive as phone notifications. Show them even while the app is open.
+Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: false }) });
+
+/** Asks for permission (only when `ask`) and returns this phone's Expo push token, or why there is none. */
+async function getPushToken(ask: boolean): Promise<{ token?: string; status: 'granted' | 'denied' | 'undetermined' | 'unavailable' }> {
+  if (!Device.isDevice) return { status: 'unavailable' };
+  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('announcements', { name: 'Announcements', importance: Notifications.AndroidImportance.HIGH, lightColor: '#2468db', vibrationPattern: [0, 200, 120, 200] });
+  let { status } = await Notifications.getPermissionsAsync();
+  if (status !== 'granted' && ask) status = (await Notifications.requestPermissionsAsync()).status;
+  if (status !== 'granted') return { status: status === 'denied' ? 'denied' : 'undetermined' };
+  const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? (Constants as any).easConfig?.projectId;
+  if (!projectId) { console.warn('Push notifications need an EAS project id: run `eas init` in mobile/.'); return { status: 'unavailable' }; }
+  try { return { status: 'granted', token: (await Notifications.getExpoPushTokenAsync({ projectId })).data }; }
+  catch (error) { console.warn('Could not get a push token', error); return { status: 'unavailable' }; }
+}
 const MAX_DOWNLOAD_BASE64 = 20 * 1024 * 1024; // ~15 MB file
 const sameOrigin = (url: string) => { try { return new URL(url).origin === WEB_ORIGIN; } catch { return false; } };
 
@@ -26,6 +46,27 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   // Until the web app has loaded once, show the same branded screen as the native splash.
   const [firstLoadDone, setFirstLoadDone] = useState(false);
+  // A notification tap opens its page (e.g. the announcement). Before the first load, start there instead.
+  const [startUri, setStartUri] = useState(WEB_URL);
+  const firstLoadDoneRef = useRef(false);
+  const lastResponse = Notifications.useLastNotificationResponse();
+  const handledNotification = useRef<string | null>(null);
+  useEffect(() => {
+    // Each tap is handled once (the hook can report the same response again on re-render).
+    const id = lastResponse?.notification.request.identifier;
+    if (!lastResponse || lastResponse.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER || !id || handledNotification.current === id) return;
+    handledNotification.current = id;
+    const path = lastResponse.notification.request.content.data?.url;
+    if (typeof path !== 'string' || !path.startsWith('/') || !WEB_URL) return;
+    const target = `${WEB_URL}${path}`;
+    if (!firstLoadDoneRef.current) setStartUri(target);
+    else webView.current?.injectJavaScript(`window.location.assign(${JSON.stringify(target)}); true;`);
+  }, [lastResponse]);
+  // A notification arriving while the app is open refreshes the bell count in the page.
+  useEffect(() => {
+    const subscription = Notifications.addNotificationReceivedListener(() => { webView.current?.injectJavaScript("window.dispatchEvent(new Event('ae-announcement-push')); true;"); });
+    return () => subscription.remove();
+  }, []);
   const [failed, setFailed] = useState(false);
   const [locationDenied, setLocationDenied] = useState(false);
 
@@ -46,8 +87,14 @@ export default function App() {
   const onMessage = useCallback(async (event: WebViewMessageEvent) => {
     // Only the app's own pages may ask the phone to save files.
     if (!sameOrigin(event.nativeEvent.url)) return;
-    let message: DownloadMessage;
+    let message: DownloadMessage | PushRegisterMessage;
     try { message = JSON.parse(event.nativeEvent.data); } catch { return; }
+    if (message?.type === 'push-register') {
+      // The page saves the token for the signed-in employee.
+      const result = await getPushToken(!!message.ask);
+      webView.current?.injectJavaScript(`window.dispatchEvent(new CustomEvent('ae-native-push-token', { detail: ${JSON.stringify(result)} })); true;`);
+      return;
+    }
     if (message?.type !== 'download' || typeof message.base64 !== 'string' || !message.base64 || message.base64.length > MAX_DOWNLOAD_BASE64) return;
     const safeName = String(message.filename || 'download').replace(/[^\w.\-]+/g, '_');
     const path = `${FileSystem.cacheDirectory}${safeName}`;
@@ -80,7 +127,7 @@ export default function App() {
     <WebView
       ref={webView}
       style={failed ? styles.hidden : styles.page}
-      source={{ uri: WEB_URL }}
+      source={{ uri: startUri }}
       originWhitelist={__DEV__ ? ['https://*', 'http://*', 'about:*', 'blob:*'] : ['https://*', 'about:*', 'blob:*']}
       onShouldStartLoadWithRequest={onShouldStartLoad}
       geolocationEnabled
@@ -93,7 +140,7 @@ export default function App() {
       onMessage={event => void onMessage(event)}
       onNavigationStateChange={state => setCanGoBack(state.canGoBack)}
       onLoadStart={() => setLoading(true)}
-      onLoadEnd={() => { setLoading(false); setFirstLoadDone(true); }}
+      onLoadEnd={() => { setLoading(false); setFirstLoadDone(true); firstLoadDoneRef.current = true; }}
       onError={() => { setFailed(true); setLoading(false); }}
       onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }}
     />

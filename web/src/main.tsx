@@ -4,6 +4,8 @@ import './styles.css';
 import { api, getSession, sessionIdentity, subscribeToSession, updateSession, type Session } from './session';
 import { Shell, useCurrentPage } from './Shell';
 import { isInsideMobileApp } from './download';
+import { captureAnnouncementFromUrl } from './push';
+captureAnnouncementFromUrl();
 import Login from './pages/Login';
 import ChangePasswordPage from './pages/ChangePassword';
 import EmployeeDashboard from './pages/EmployeeDashboard';

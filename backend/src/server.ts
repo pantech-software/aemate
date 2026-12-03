@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import routes from './routes.js';
 import { mountRateLimiters } from './rateLimits.js';
 import { pinoHttp } from 'pino-http';
+import { startAnnouncementPushTimer } from './services/push.js';
 
 // Older builds created a compound index on two array fields, which MongoDB rejects
 // on every insert ("cannot index parallel arrays"). Remove it if it is still there.
@@ -114,6 +115,7 @@ app.use((error: any, req: express.Request, res: express.Response, _next: express
 if (process.env.NODE_ENV !== 'test') {
   connectDatabase().then(dropParallelArrayIndexes).then(ensureSingleAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
     const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}`));
+    startAnnouncementPushTimer();
     server.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EADDRINUSE') {
         console.error(`Port ${env.PORT} is already in use. Stop the existing AE Global API process or choose another PORT.`);
