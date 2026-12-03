@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DatePicker } from './DatePicker';
 import { SearchSelect } from './SearchSelect';
-import { api, type Session } from './session';
+import { api, readCached, type Session } from './session';
 import { businessDate, formatDate } from './dates';
 import { confirmDialog, Notice, PageHeader, Shell } from './Shell';
 import { leaveDayCount, paidLabel, PaidLeaveChoice } from './PaidLeaveChoice';
@@ -13,19 +13,20 @@ const TYPE_LABELS: Record<string, string> = { ...Object.fromEntries(LEAVE_TYPES)
 const statusTone: Record<string, string> = { APPROVED: 'tag-good', REJECTED: 'tag-bad', PENDING: 'tag-warn' };
 
 export default function EmployeeLeavePage({ session }: { session: Session; onLogout?: () => void }) {
-  const [leaves, setLeaves] = useState<any[]>([]);
+  const [leaves, setLeaves] = useState<any[]>(() => readCached('/employee/leaves') ?? []);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => readCached('/employee/leaves') === undefined);
   const [submitting, setSubmitting] = useState(false);
   // Paid leave still available for the month the leave starts: undefined while loading, null before the policy starts.
-  const [available, setAvailable] = useState<number | null | undefined>(undefined);
   const [form, setForm] = useState<LeaveForm>({ leaveType: 'CASUAL', startDate: businessDate(), endDate: businessDate(), reason: '', usePaidLeave: false });
   const month = form.startDate.slice(0, 7);
+  const availableIn = (result: any) => result === undefined ? undefined : result.closing === null ? null : result.available ?? result.closing;
+  const [available, setAvailable] = useState<number | null | undefined>(() => availableIn(readCached(`/employee/leaves/balance?month=${month}`)));
   const loadBalance = async () => {
-    try { const result = await api(`/employee/leaves/balance?month=${month}`, {}, session); setAvailable(result.closing === null ? null : result.available ?? result.closing); } catch { setAvailable(null); }
+    try { setAvailable(availableIn(await api(`/employee/leaves/balance?month=${month}`, {}, session))); } catch { setAvailable(null); }
   };
-  useEffect(() => { setAvailable(undefined); void loadBalance(); }, [month]);
+  useEffect(() => { setAvailable(availableIn(readCached(`/employee/leaves/balance?month=${month}`))); void loadBalance(); }, [month]);
   useEffect(() => { if (available === 0) setForm(current => current.usePaidLeave ? { ...current, usePaidLeave: false } : current); }, [available]);
 
   const loadLeaves = async () => {

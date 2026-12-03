@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
-import { api, getSession, sessionIdentity, subscribeToSession, updateSession, type Session } from './session';
+import { api, getSession, prefetch, sessionIdentity, subscribeToSession, updateSession, type Session } from './session';
 import { Shell, useCurrentPage } from './Shell';
 import { isInsideMobileApp } from './download';
 import { captureAnnouncementFromUrl } from './push';
@@ -9,19 +9,59 @@ import { initTheme } from './theme';
 initTheme();
 captureAnnouncementFromUrl();
 import Login from './pages/Login';
-import ChangePasswordPage from './pages/ChangePassword';
-import EmployeeDashboard from './pages/EmployeeDashboard';
-import EmployeeHistory from './pages/EmployeeHistory';
-import AdminDashboard from './pages/AdminDashboard';
-import AdminEmployees from './pages/AdminEmployees';
-import AdminAttendance from './pages/AdminAttendance';
-import AdminLeave from './pages/AdminLeave';
-import AdminOffice from './pages/AdminOffice';
-import AdminReports from './pages/AdminReports';
-import EmployeeLeavePage from './EmployeeLeavePage';
-import EodReportsPage from './EodReportsPage';
-import PayrollPage from './PayrollPages';
-import { AdminAnnouncementPage, AdminHolidayPage, EmployeeAnnouncementPage, EmployeeHolidayPage } from './HolidayAnnouncementPages';
+import { businessDate, businessMonth } from './dates';
+
+// Pages load as separate files: an employee's phone never downloads the admin pages, and the first screen
+// appears sooner. Right after start-up the rest of the person's pages are fetched quietly (see warmUp).
+const RELOADED_FOR_UPDATE = 'ae-reloaded-for-update';
+function page<T extends React.ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  const component = lazy(() => load().then(module => { sessionStorage.removeItem(RELOADED_FOR_UPDATE); return module; }).catch(error => {
+    // A new version was published while this tab was open and the old page files are gone: reload once.
+    if (!sessionStorage.getItem(RELOADED_FOR_UPDATE)) { sessionStorage.setItem(RELOADED_FOR_UPDATE, '1'); window.location.reload(); return new Promise<never>(() => undefined); }
+    throw error;
+  }));
+  return Object.assign(component, { preload: load });
+}
+const named = <M, K extends keyof M>(load: () => Promise<M>, name: K) => () => load().then(module => ({ default: module[name] as M[K] & React.ComponentType<any> }));
+const holidayPages = () => import('./HolidayAnnouncementPages');
+const ChangePasswordPage = page(() => import('./pages/ChangePassword'));
+const EmployeeDashboard = page(() => import('./pages/EmployeeDashboard'));
+const EmployeeHistory = page(() => import('./pages/EmployeeHistory'));
+const AdminDashboard = page(() => import('./pages/AdminDashboard'));
+const AdminEmployees = page(() => import('./pages/AdminEmployees'));
+const AdminAttendance = page(() => import('./pages/AdminAttendance'));
+const AdminLeave = page(() => import('./pages/AdminLeave'));
+const AdminOffice = page(() => import('./pages/AdminOffice'));
+const AdminReports = page(() => import('./pages/AdminReports'));
+const EmployeeLeavePage = page(() => import('./EmployeeLeavePage'));
+const EodReportsPage = page(() => import('./EodReportsPage'));
+const PayrollPage = page(() => import('./PayrollPages'));
+const AdminAnnouncementPage = page(named(holidayPages, 'AdminAnnouncementPage'));
+const AdminHolidayPage = page(named(holidayPages, 'AdminHolidayPage'));
+const EmployeeAnnouncementPage = page(named(holidayPages, 'EmployeeAnnouncementPage'));
+const EmployeeHolidayPage = page(named(holidayPages, 'EmployeeHolidayPage'));
+// The first screen's file starts downloading straight away, alongside this one.
+const startedSignedIn = getSession();
+if (startedSignedIn) void (startedSignedIn.role === 'EMPLOYEE' ? EmployeeDashboard : AdminDashboard).preload().catch(() => undefined);
+const ADMIN_PAGES = [AdminDashboard, AdminAttendance, AdminLeave, AdminEmployees, EodReportsPage, PayrollPage, AdminHolidayPage, AdminReports, AdminOffice, ChangePasswordPage];
+const EMPLOYEE_PAGES = [EmployeeDashboard, EmployeeHistory, EmployeeLeavePage, EodReportsPage, PayrollPage, EmployeeHolidayPage, ChangePasswordPage];
+
+/**
+ * Once the first screen is up and the browser is idle: fetch the person's other pages and the data they open
+ * with, so moving around the app shows content at once (each page still refreshes it). Read-only requests.
+ */
+function warmUp(session: Session) {
+  const run = () => {
+    const employee = session.role === 'EMPLOYEE';
+    for (const item of employee ? EMPLOYEE_PAGES : ADMIN_PAGES) void item.preload().catch(() => undefined);
+    prefetch(employee
+      ? ['/employee/leaves', `/employee/leaves/balance?month=${businessDate().slice(0, 7)}`, '/employee/leaves/balance', '/employee/eod-reports?page=1&limit=20', '/employee/holidays', '/employee/payroll']
+      : ['/admin/employees', '/admin/leaves?page=1&limit=20&status=PENDING', `/admin/leaves/balances?month=${businessMonth()}`, '/admin/eod-reports?page=1&limit=20', '/admin/holidays', '/admin/announcements'], session);
+  };
+  const idle = (window as any).requestIdleCallback as ((callback: () => void, options?: { timeout: number }) => number) | undefined;
+  const timer = window.setTimeout(() => idle ? idle(run, { timeout: 3000 }) : run(), 1200);
+  return () => window.clearTimeout(timer);
+}
 
 // Re-exported for pages that still import these from './main'.
 export { api, Shell };
@@ -155,10 +195,11 @@ function App() {
       if (current && (current.mustChangePassword || (result.name && current.name !== result.name))) updateSession({ mustChangePassword: false, name: result.name ?? current.name });
     }).catch(() => undefined);
   }, [sessionIdentity(session)]);
+  useEffect(() => session ? warmUp(session) : undefined, [sessionIdentity(session)]);
   let content: React.ReactNode;
   if (!session) content = <Login />;
   else content = session.role === 'EMPLOYEE' ? <EmployeeWorkspace key={sessionIdentity(session)} session={session} /> : <AdminWorkspace key={sessionIdentity(session)} session={session} />;
-  return <>{content}<InstallPrompt /></>;
+  return <><Suspense fallback={<div className="page-loading" role="status" aria-label="Loading" />}>{content}</Suspense><InstallPrompt /></>;
 }
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js'); });

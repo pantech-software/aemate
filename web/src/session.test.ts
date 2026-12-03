@@ -317,3 +317,77 @@ describe('session storage helpers', () => {
     expect(sessionIdentity(null)).toBe('signed-out');
   });
 });
+
+describe('read cache (pages open with their last data)', () => {
+  const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`;
+  const signIn = (sub = 'u1') => { const s = session(jwt(sub), 'R1') as any; storage.setItem(KEY, JSON.stringify(s)); return s; };
+  let version: number;
+  beforeEach(() => { version = 1; handler = call => json(200, { path: call.path, version: call.method === 'GET' ? version : 'write' }); });
+
+  it('keeps the last answer to each GET and still asks the server every time', async () => {
+    const { api, readCached } = await loadModule();
+    const s = signIn();
+    expect(readCached('/employee/leaves')).toBeUndefined();
+    await api('/employee/leaves', {}, s);
+    expect(readCached('/employee/leaves')).toMatchObject({ version: 1 });
+    version = 2;
+    expect(await api('/employee/leaves', {}, s)).toMatchObject({ version: 2 });
+    expect(calls.filter(call => call.path === '/employee/leaves')).toHaveLength(2);
+    expect(readCached('/employee/leaves')).toMatchObject({ version: 2 });
+  });
+
+  it('shares one request when the same GET is asked for twice at once', async () => {
+    const { api } = await loadModule();
+    const s = signIn();
+    const [a, b] = await Promise.all([api('/employee/announcements', {}, s), api('/employee/announcements', {}, s)]);
+    expect(a).toBe(b);
+    expect(calls.filter(call => call.path === '/employee/announcements')).toHaveLength(1);
+  });
+
+  it('forgets everything after any change, including a read that was running during it', async () => {
+    const { api, readCached } = await loadModule();
+    const s = signIn();
+    await api('/employee/attendance/today', {}, s);
+    const slow = deferred<void>();
+    handler = async call => { if (call.path === '/employee/leaves') await slow.promise; return json(200, { path: call.path }); };
+    const running = api('/employee/leaves', {}, s);
+    await api('/employee/attendance/punch-in', { method: 'POST', body: '{}' }, s);
+    expect(readCached('/employee/attendance/today')).toBeUndefined();
+    slow.resolve(); await running;
+    expect(readCached('/employee/leaves')).toBeUndefined();
+  });
+
+  it('forgets everything after a failed change too', async () => {
+    const { api, readCached } = await loadModule();
+    const s = signIn();
+    await api('/employee/leaves', {}, s);
+    handler = () => json(409, { error: 'conflict' });
+    await expect(api('/employee/leaves', { method: 'POST', body: '{}' }, s)).rejects.toThrow('conflict');
+    expect(readCached('/employee/leaves')).toBeUndefined();
+  });
+
+  it('never shows one account the data of another, and empties on sign-out', async () => {
+    const { api, readCached, clearSession } = await loadModule();
+    await api('/employee/me', {}, signIn('u1'));
+    expect(readCached('/employee/me')).toBeDefined();
+    signIn('u2'); // another account signed in (e.g. in another tab)
+    expect(readCached('/employee/me')).toBeUndefined();
+    await api('/employee/me', {}, signIn('u2'));
+    clearSession();
+    signIn('u2');
+    expect(readCached('/employee/me')).toBeUndefined();
+  });
+
+  it('does not keep failed reads, and old answers expire', async () => {
+    const { api, readCached } = await loadModule();
+    const s = signIn();
+    handler = () => json(500, { error: 'down' });
+    await expect(api('/employee/leaves', {}, s)).rejects.toThrow();
+    expect(readCached('/employee/leaves')).toBeUndefined();
+    handler = call => json(200, { path: call.path });
+    await api('/employee/leaves', {}, s);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+    expect(readCached('/employee/leaves')).toBeUndefined();
+  });
+});

@@ -6,18 +6,27 @@ export const paidLeaveStartMonth = () => env.PAID_LEAVE_START_MONTH;
 
 /** Paid leave balances for these employees, month by month from the policy start up to endMonth. */
 export async function loadPaidLeaveLedger(employees: MonthlyEmployee[], endMonth: string): Promise<Map<string, Map<string, PaidLeaveMonth>>> {
+  return loadPaidLeaveLedgerFor(employees.map(employee => employee.employeeId), Promise.resolve(employees), endMonth);
+}
+
+/**
+ * The same, when only the employee IDs are known yet: the balances are read while the employee records are
+ * still loading (they are needed only for the joining and leaving dates).
+ */
+export async function loadPaidLeaveLedgerFor(ids: string[], employeesLoading: Promise<MonthlyEmployee[]>, endMonth: string): Promise<Map<string, Map<string, PaidLeaveMonth>>> {
   const startMonth = paidLeaveStartMonth();
-  if (!employees.length || endMonth < startMonth) return new Map();
-  const ids = employees.map(employee => employee.employeeId);
+  if (!ids.length || endMonth < startMonth) return new Map();
   const from = `${startMonth}-01`;
   const to = monthBounds(endMonth).end;
-  const [leaves, holidays, attendance, adjustments] = await Promise.all([
+  const [employees, leaves, holidays, attendance, adjustments] = await Promise.all([
+    employeesLoading,
     Leave.find({ employeeId: { $in: ids }, status: 'APPROVED', startDate: { $lte: to }, endDate: { $gte: from } }).lean(),
     Holiday.find({ status: 'ACTIVE', startDate: { $lte: to }, endDate: { $gte: from } }).lean(),
     // Only ON_LEAVE days can use the balance, so other attendance is not needed.
     Attendance.find({ employeeId: { $in: ids }, status: 'ON_LEAVE', date: { $gte: from, $lte: to } }).lean(),
     PaidLeaveAdjustment.find({ employeeId: { $in: ids }, month: { $gte: startMonth, $lte: endMonth } }).select('employeeId month days').lean()
   ]);
+  if (!employees.length) return new Map();
   return paidLeaveLedger({ employees, leaves, holidays, attendance, startMonth, endMonth, adjustments });
 }
 

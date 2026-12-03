@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SearchSelect } from '../SearchSelect';
-import { api, type Session } from '../session';
+import { api, readCached, type Session } from '../session';
 import { businessDate, businessMonth, formatDate, formatDuration, formatMonth, formatTime, lateNote, periodRange, PERIOD_OPTIONS, type Period } from '../dates';
 import { DatePicker } from '../DatePicker';
 import { Notice, PageHeader, Shell } from '../Shell';
@@ -48,23 +48,27 @@ export default function EmployeeHistory({ session }: { session: Session }) {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   // Paid leave the employee has built up so far (1 a month, unused days carry forward). Null before the policy starts.
-  const [paidLeft, setPaidLeft] = useState<{ closing: number | null; available?: number | null } | null>(null);
+  const [paidLeft, setPaidLeft] = useState<{ closing: number | null; available?: number | null } | null>(() => readCached('/employee/leaves/balance') ?? null);
   useEffect(() => { void api('/employee/leaves/balance', {}, session).then(setPaidLeft).catch(() => setPaidLeft(null)); }, []);
   const paidAvailable = paidLeft?.closing == null ? null : paidLeft.available ?? paidLeft.closing;
   const paidHeld = paidLeft?.closing != null && paidAvailable != null ? paidLeft.closing - paidAvailable : 0;
 
   useEffect(() => {
-    setLoading(true); setError('');
+    setError('');
     let current = true;
-    // A week can span two months: load each month and keep only the days in the period.
-    void Promise.all(range.months.map(item => api(`/employee/attendance/month?month=${item}`, {}, session)))
-      .then(parts => {
-        if (!current) return;
-        const rows = parts.flatMap((part: any) => part.rows ?? []).filter((row: any) => row.date >= range.from && row.date <= range.to).sort((a: any, b: any) => b.date.localeCompare(a.date));
-        setData({ rows, summary: range.wholeMonth && parts.length === 1 ? parts[0].summary : periodSummary(rows) });
-        const first = parts.map((part: any) => part.firstMonth).filter(Boolean).sort()[0];
+    const show = (parts: any[]) => {
+      const rows = parts.flatMap((part: any) => part.rows ?? []).filter((row: any) => row.date >= range.from && row.date <= range.to).sort((a: any, b: any) => b.date.localeCompare(a.date));
+      setData({ rows, summary: range.wholeMonth && parts.length === 1 ? parts[0].summary : periodSummary(rows) });
+      const first = parts.map((part: any) => part.firstMonth).filter(Boolean).sort()[0];
         if (first) setFirstMonth(first);
-      })
+    };
+    // A week can span two months: load each month and keep only the days in the period.
+    const paths = range.months.map(item => `/employee/attendance/month?month=${item}`);
+    // Seen before (this session, e.g. on the home page): show it at once while the latest loads.
+    const seen = paths.map(path => readCached(path));
+    if (seen.every(part => part !== undefined)) { show(seen); setLoading(false); } else setLoading(true);
+    void Promise.all(paths.map(path => api(path, {}, session)))
+      .then(parts => { if (current) show(parts); })
       .catch(e => { if (current) setError(e.message); }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [range.from, range.to]);

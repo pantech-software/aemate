@@ -1,21 +1,24 @@
 import { useEffect, useState } from 'react';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
-import { api, type Session } from '../session';
+import { api, readCached, type Session } from '../session';
 import { businessDate, formatMonth } from '../dates';
 import { Notice, PageHeader, Shell } from '../Shell';
 
 export default function AdminReports({ session }: { session: Session }) {
-  const [employees, setEmployees] = useState<any[]>([]);
-  const [employeeId, setEmployeeId] = useState('');
+  const [employees, setEmployees] = useState<any[]>(() => readCached('/admin/employees') ?? []);
+  const [employeeId, setEmployeeId] = useState<string>(() => employees[0]?.employeeId ?? '');
   const [year, setYear] = useState(businessDate().slice(0, 4));
-  const [report, setReport] = useState<any>(null);
+  const yearlyPath = (id: string, forYear: string) => `/admin/reports/yearly?employeeId=${encodeURIComponent(id)}&year=${forYear}`;
+  const [report, setReport] = useState<any>(() => employeeId ? readCached(yearlyPath(employeeId, year)) ?? null : null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { void api('/admin/employees', {}, session).then(rows => { setEmployees(rows); if (rows[0]) setEmployeeId(rows[0].employeeId); }).catch(e => setError(e.message)); }, []);
+  useEffect(() => { void api('/admin/employees', {}, session).then(rows => { setEmployees(rows); if (rows[0]) setEmployeeId(current => current || rows[0].employeeId); }).catch(e => setError(e.message)); }, []);
   useEffect(() => {
     if (!employeeId || !/^\d{4}$/.test(year)) return;
-    setLoading(true); setError('');
-    void api(`/admin/reports/yearly?employeeId=${encodeURIComponent(employeeId)}&year=${year}`, {}, session).then(setReport).catch(e => { setError(e.message); setReport(null); }).finally(() => setLoading(false));
+    setError('');
+    const seen = readCached(yearlyPath(employeeId, year));
+    if (seen !== undefined) { setReport(seen); setLoading(false); } else setLoading(true);
+    void api(yearlyPath(employeeId, year), {}, session).then(setReport).catch(e => { setError(e.message); setReport(null); }).finally(() => setLoading(false));
   }, [employeeId, year]);
   const currentYear = Number(businessDate().slice(0, 4));
   const currentMonth = businessDate().slice(0, 7);

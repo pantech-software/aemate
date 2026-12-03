@@ -83,6 +83,7 @@ export function updateSession(change: Partial<Omit<Session, 'role'>>) {
 /** Sign out: remove the session and notify the app (and, via storage, other tabs). */
 export function clearSession() {
   memorySession = null;
+  clearReadCache();
   try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
   emit(SESSION_EXPIRED_EVENT);
 }
@@ -221,11 +222,60 @@ function logNetworkError(path: string, init: RequestInit, error: unknown) {
   console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', message: error instanceof Error ? error.message : String(error) });
 }
 
+// ---- read cache ----------------------------------------------------------
+// The last answer to each GET, kept in memory for the signed-in account only, so a page opened again (or
+// prefetched) can show its data at once while a fresh copy loads. Every change (any non-GET request),
+// sign-out and switching account empties it. Nothing is written to disk.
+
+const READ_CACHE_MAX_AGE_MS = 10 * 60_000;
+const readCache = new Map<string, { at: number; value: any }>();
+const readsInFlight = new Map<string, Promise<any>>();
+let readCacheOwner = '';
+
+export function clearReadCache() { readCache.clear(); readsInFlight.clear(); }
+
+function ownCache() {
+  const owner = sessionIdentity(getSession());
+  if (owner !== readCacheOwner) { clearReadCache(); readCacheOwner = owner; }
+}
+
+/** The last answer to this GET for the signed-in account, if it is recent; for showing a page at once. */
+export function readCached<T = any>(path: string, maxAgeMs = READ_CACHE_MAX_AGE_MS): T | undefined {
+  ownCache();
+  const entry = readCache.get(path);
+  return entry && Date.now() - entry.at <= maxAgeMs ? entry.value as T : undefined;
+}
+
+/** Loads these GETs quietly in the background so the pages that use them open with their data. */
+export function prefetch(paths: string[], session: Session) {
+  for (const path of paths) if (readCached(path, 60_000) === undefined) void api(path, {}, session).catch(() => undefined);
+}
+
 /**
  * JSON API helper. Pass a session (any copy; only its presence matters) for
  * authenticated calls; omit it for sign-in requests.
  */
 export async function api(path: string, init: RequestInit = {}, session?: Session): Promise<any> {
+  const isRead = !!session && (!init.method || init.method.toUpperCase() === 'GET') && init.body === undefined;
+  if (!session) return request(path, init);
+  ownCache();
+  if (!isRead) {
+    try { return await request(path, init, session); }
+    finally { clearReadCache(); } // something changed: no page may show older data than this
+  }
+  // The same GET already on its way (two parts of the screen asking at once): share it.
+  const pending = readsInFlight.get(path);
+  if (pending) return pending;
+  const owner = readCacheOwner;
+  const read = request(path, init, session).then(value => {
+    if (readsInFlight.get(path) === read && owner === readCacheOwner) readCache.set(path, { at: Date.now(), value });
+    return value;
+  }).finally(() => { if (readsInFlight.get(path) === read) readsInFlight.delete(path); });
+  readsInFlight.set(path, read);
+  return read;
+}
+
+async function request(path: string, init: RequestInit, session?: Session): Promise<any> {
   let response: Response;
   if (session) response = await authorizedFetch(path, init);
   else {

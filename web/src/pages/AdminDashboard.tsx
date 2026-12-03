@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api, type Session } from '../session';
+import { api, readCached, type Session } from '../session';
 import { createPollGate } from '../polling';
 import { formatDate, formatMonth, formatTime } from '../dates';
 import { Notice, PageHeader, Shell } from '../Shell';
@@ -62,8 +62,9 @@ function ActionItem({ tone, title, detail, href, action, onOpen }: { tone: 'warn
 }
 
 export default function AdminDashboard({ session }: { session: Session }) {
-  const [dashboard, setDashboard] = useState<any>();
-  const [overview, setOverview] = useState<Overview | null>(null);
+  // Seen before (this session): show it at once while the latest loads.
+  const [dashboard, setDashboard] = useState<any>(() => readCached('/admin/dashboard'));
+  const [overview, setOverview] = useState<Overview | null>(() => readCached<Overview>('/admin/dashboard/overview')?.leaveRequests ? readCached<Overview>('/admin/dashboard/overview')! : null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<'absent' | 'present' | 'leave'>('absent');
@@ -104,7 +105,7 @@ export default function AdminDashboard({ session }: { session: Session }) {
   if (dashboard && eodMissing > 0) actions.push(<ActionItem key="eod" tone="info" title={`${plural(eodMissing, 'EOD report')} not in yet today`} detail={`${dashboard.eod?.employeesSubmittedToday ?? 0} of ${dashboard.totalEmployees} submitted`} href="#eod-reports" action="Open" />);
 
   return <Shell title="Dashboard" session={session}>
-    <PageHeader eyebrow={dashboard ? formatDate(dashboard.date) : 'TODAY'} title="Today at a glance" subtitle={updatedAt ? `Updated ${formatTime(updatedAt)} · refreshes every minute` : 'Loading…'} actions={<button className="small" onClick={() => void gate.trigger({ force: true })}>Refresh</button>} />
+    <PageHeader eyebrow={dashboard ? formatDate(dashboard.date) : 'TODAY'} title="Today at a glance" subtitle={updatedAt ? `Updated ${formatTime(updatedAt)} · refreshes every minute` : dashboard ? 'Updating…' : 'Loading…'} actions={<button className="small" onClick={() => void gate.trigger({ force: true })}>Refresh</button>} />
     <Notice kind="error">{error}</Notice>
     <div className="stat-grid">
       {stat('Present', dashboard ? <>{dashboard.present}<small className="stat-of"> / {dashboard.totalEmployees}</small></> : undefined, 'stat-good', dashboard ? <><span className={lateToday ? 'warn-text' : ''}>{lateToday} late</span> · <span className={halfDayToday ? 'bad' : ''}>{halfDayToday} half day</span>{afterNoonToday > 0 && <> · <span className="bad">{afterNoonToday} after 12:00</span></>}</> : undefined)}

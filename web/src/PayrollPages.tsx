@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
-import { ApiError, downloadFile, type Session } from './session';
+import { ApiError, downloadFile, type Session, readCached } from './session';
 import { businessMonth, daysInMonth, formatMonth } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
@@ -25,8 +25,8 @@ export default function PayrollPage({ session, api, employee = false }: Props & 
 // ---- employee ----------------------------------------------------------------
 
 function EmployeeSlips({ session, api }: { session: Session; api: Props['api'] }) {
-  const [rows, setRows] = useState<any[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [rows, setRows] = useState<any[]>(() => readCached('/employee/payroll') ?? []);
+  const [loaded, setLoaded] = useState(() => readCached('/employee/payroll') !== undefined);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   useEffect(() => { void api('/employee/payroll', {}, session).then(list => setRows(list ?? [])).catch(e => setError(e.message)).finally(() => setLoaded(true)); }, []);
@@ -71,7 +71,10 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
     setRows(result.rows ?? []); setLoaded(true);
   };
   useEffect(() => { void api('/admin/employees', {}, session).then(list => setEmployees((list ?? []).filter((item: any) => item.status === 'ACTIVE' || item.leavingDate))).catch(e => setError(`Employees could not be loaded: ${e.message}`)); }, []);
-  useEffect(() => { setLoaded(false); setPreview(null); void load().catch(e => { setError(e.message); setLoaded(true); }); }, [period]);
+  useEffect(() => {
+    const cached = readCached(`/admin/payroll?period=${period}`);
+    setRows(cached?.rows ?? []); setLoaded(cached !== undefined); setPreview(null);
+    void load().catch(e => { setError(e.message); setLoaded(true); }); }, [period]);
 
   const pick = async (id: string) => {
     setEmployeeId(id); setPreview(null); setError('');

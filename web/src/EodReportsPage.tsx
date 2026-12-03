@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DatePicker, MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
-import { ApiError, type Session } from './session';
+import { ApiError, readCached, type Session } from './session';
 import { businessDate, businessMonth, formatDate, formatDateTime, formatMonth, periodRange, PERIOD_OPTIONS, type Period } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 
@@ -22,7 +22,7 @@ function useDebounced<T>(value: T, delay = 350) {
 
 export default function EodReportsPage({ session, api, employee = false }: Props) {
   const [rows, setRows] = useState<any[]>([]);
-  const [employees, setEmployees] = useState<any[]>([]);
+  const [employees, setEmployees] = useState<any[]>(() => employee ? [] : readCached('/admin/employees') ?? []);
   const [filters, setFilters] = useState(NO_FILTERS);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
@@ -51,8 +51,12 @@ export default function EodReportsPage({ session, api, employee = false }: Props
   }, [filters.employeeId, filters.period, filters.day, filters.month, filters.status, filters.source, search, page]);
 
   const load = async () => {
-    setLoading(true);
-    try { const result = await api(`${employee ? '/employee/eod-reports' : '/admin/eod-reports'}${query}`, {}, session); setRows(result.rows ?? []); setPages(result.pages || 1); setTotal(result.total ?? 0); }
+    const path = `${employee ? '/employee/eod-reports' : '/admin/eod-reports'}${query}`;
+    // Seen before (this session): show it at once while the latest loads.
+    const seen = readCached(path);
+    if (seen !== undefined) { setRows(seen.rows ?? []); setPages(seen.pages || 1); setTotal(seen.total ?? 0); setLoading(false); }
+    else setLoading(true);
+    try { const result = await api(path, {}, session); setRows(result.rows ?? []); setPages(result.pages || 1); setTotal(result.total ?? 0); }
     catch (e) { setError((e as Error).message); } finally { setLoading(false); }
   };
   useEffect(() => { void load(); }, [query]);

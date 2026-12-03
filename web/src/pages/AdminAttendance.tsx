@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DatePicker, DateTimePicker, MonthPicker } from '../DatePicker';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
-import { api, downloadFile, type Session } from '../session';
+import { api, downloadFile, readCached, type Session } from '../session';
 import { businessDate, businessMonth, formatDate, lateNote, periodRange, PERIOD_OPTIONS, type Period, formatDuration, formatMonth, formatTime, istInputToIso, isoToIstInput } from '../dates';
 import { Modal, Notice, PageHeader, Shell } from '../Shell';
 
@@ -39,7 +39,7 @@ export default function AdminAttendance({ session }: { session: Session }) {
   const [pickedMonth, setPickedMonth] = useState(businessMonth());
   const range = useMemo(() => periodRange(period, pickedDay, pickedMonth), [period, pickedDay, pickedMonth]);
   const [employeeId, setEmployeeId] = useState('ALL');
-  const [employees, setEmployees] = useState<any[]>([]);
+  const [employees, setEmployees] = useState<any[]>(() => (readCached<any[]>('/admin/employees') ?? []).filter(row => row.status === 'ACTIVE'));
   const [statusFilter, setStatusFilter] = useState('');
   const [report, setReport] = useState<any>();
   const [loading, setLoading] = useState(true);
@@ -54,12 +54,18 @@ export default function AdminAttendance({ session }: { session: Session }) {
   const [shown, setShown] = useState(PAGE_SIZE);
 
   const load = async () => {
-    setLoading(true); setError('');
-    try {
-      // A week can span two months: load each month and keep the dates in the range.
-      const parts = await Promise.all(range.months.map(month => api(`/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}${range.singleDay ? `&date=${range.from}` : ''}`, {}, session)));
+    setError('');
+    // A week can span two months: load each month and keep the dates in the range.
+    const paths = range.months.map(month => `/admin/reports/monthly?employeeId=${encodeURIComponent(employeeId)}&month=${month}${range.singleDay ? `&date=${range.from}` : ''}`);
+    const show = (parts: any[]) => {
       const rows = parts.flatMap((part: any) => part.rows ?? []).filter((row: any) => row.date >= range.from && row.date <= range.to).sort((a: any, b: any) => b.date.localeCompare(a.date) || a.employeeId.localeCompare(b.employeeId));
       setReport({ rows, summary: range.wholeMonth ? parts[0]?.summary : null });
+    };
+    // Seen before (this session): show it at once while the latest loads.
+    const seen = paths.map(path => readCached(path));
+    if (seen.every(part => part !== undefined)) { show(seen); setLoading(false); } else setLoading(true);
+    try {
+      show(await Promise.all(paths.map(path => api(path, {}, session))));
     }
     catch (e) { setError((e as Error).message); setReport(undefined); }
     finally { setLoading(false); }

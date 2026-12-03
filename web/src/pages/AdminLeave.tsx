@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DatePicker, MonthPicker } from '../DatePicker';
 import { SearchSelect, employeeOptions } from '../SearchSelect';
-import { api, type Session } from '../session';
+import { api, readCached, type Session } from '../session';
 import { businessDate, businessMonth, formatDate, formatMonth } from '../dates';
 import { confirmDialog, Modal, Notice, PageHeader, Shell } from '../Shell';
 import { leaveDayCount, paidLabel, PaidLeaveChoice } from '../PaidLeaveChoice';
@@ -53,7 +53,7 @@ export default function AdminLeave({ session }: { session: Session }) {
   const [balanceFilter, setBalanceFilter] = useState<BalanceFilter>('');
   const [balanceShown, setBalanceShown] = useState(BALANCE_PAGE);
   const loadToken = useRef(0);
-  const [employees, setEmployees] = useState<any[]>([]);
+  const [employees, setEmployees] = useState<any[]>(() => (readCached<any[]>('/admin/employees') ?? []).filter(row => row.status === 'ACTIVE'));
   const [search, setSearch] = useState('');
   // A link from the dashboard can ask for a status (read once, then forgotten).
   const [status, setStatus] = useState(() => { const asked = sessionStorage.getItem('ae-leave-status'); return asked === 'APPROVED' || asked === 'REJECTED' || asked === '' ? asked : 'PENDING'; });
@@ -71,15 +71,19 @@ export default function AdminLeave({ session }: { session: Session }) {
   const [formBalance, setFormBalance] = useState<Balances['rows'][number] | null | undefined>(null);
 
   // One page of requests at a time; "Show more" adds the next page. An answer is used only if it is still the latest request.
-  const fetchPage = (page: number) => {
+  const pagePath = (page: number) => {
     const params = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
     if (search.trim()) params.set('search', search.trim());
     if (status) params.set('status', status);
-    return api(`/admin/leaves?${params}`, {}, session).then(normalisePage);
+    return `/admin/leaves?${params}`;
   };
+  const fetchPage = (page: number) => api(pagePath(page), {}, session).then(normalisePage);
   const load = async () => {
     const token = ++loadToken.current;
-    setLoading(true);
+    // Seen this list before (this session): show it at once while the latest loads.
+    const seen = readCached(pagePath(1));
+    if (seen !== undefined) { const result = normalisePage(seen); setLeaves(result.rows); setPaging(result); setCounts(result.counts); setLoading(false); }
+    else setLoading(true);
     try {
       const result = await fetchPage(1);
       if (token !== loadToken.current) return;
@@ -95,7 +99,7 @@ export default function AdminLeave({ session }: { session: Session }) {
       setLeaves(current => [...current, ...result.rows.filter(row => !current.some(item => item._id === row._id))]); setPaging(result); setCounts(result.counts);
     } catch (e) { setError((e as Error).message); } finally { setLoadingMore(false); }
   };
-  const loadBalances = async () => { try { setBalances(await api(`/admin/leaves/balances?month=${balanceMonth}`, {}, session)); } catch (e) { setError(`Paid leave balances could not be loaded: ${(e as Error).message}`); } };
+  const loadBalances = async () => { const seen = readCached(`/admin/leaves/balances?month=${balanceMonth}`); if (seen !== undefined) setBalances(seen); try { setBalances(await api(`/admin/leaves/balances?month=${balanceMonth}`, {}, session)); } catch (e) { setError(`Paid leave balances could not be loaded: ${(e as Error).message}`); } };
   useEffect(() => { void load(); }, [status]);
   // Search as you type, after a short pause.
   const firstSearch = useRef(true);

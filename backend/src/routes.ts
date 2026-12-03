@@ -1,17 +1,18 @@
 // @ts-nocheck
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { employeeCreateSchema, employeeIdSchema, loginSchema, employeeLoginSchema, changePasswordSchema, coordinatesSchema, officeSchema, leaveSchema, employeeLeaveRequestSchema, holidaySchema, holidayPatchSchema, announcementCreateSchema, announcementPatchSchema, eodReportSchema } from './shared.js';
 import { Announcement, Attendance, AttendanceEvent, AuditLog, Employee, EmployeeSalaryStructure, Holiday, Leave, LocationEvent, Notification, Office, PaidLeaveAdjustment, PayrollRecord, PushDevice, User, EodReport } from './models.js';
 import { pushReach, sendDueAnnouncementPushes, webPushPublicKey } from './services/push.js';
-import { audit, requireAdmin, requireAuth, requireEmployee, requireSuperAdmin } from './middleware.js';
+import { audit, auditInBackground, requireAdmin, requireAuth, requireEmployee, requireSuperAdmin } from './middleware.js';
+import { rememberedEmployee } from './employeeCache.js';
 import { hashPassword, issueTokens, passwordProblem, verifyPassword, verifyRefreshToken } from './security.js';
 import { businessDate } from './time.js';
 import { env } from './config/env.js';
 import { verifyGeofence } from './services/geolocation.js';
 import { calculatePayroll, salarySlipPdf } from './services/payroll.js';
 import { buildMonthlyAttendance, monthBounds, monthlyCsv, nextMonth, openingFor, punchInStatus } from './services/monthlyAttendance.js';
-import { loadPaidLeaveLedger, loadPaidLeaveOpening, paidLeaveStartMonth, payrollPeriodFilter } from './services/paidLeave.js';
+import { loadPaidLeaveLedger, loadPaidLeaveLedgerFor, loadPaidLeaveOpening, paidLeaveStartMonth, payrollPeriodFilter } from './services/paidLeave.js';
 import { buildAttendanceCorrection } from './services/attendanceCorrection.js';
 
 const router = Router();
@@ -37,9 +38,12 @@ const monthName = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleS
  */
 async function paidLeaveAvailable(employee: any, month: string, excludeLeaveId?: string) {
   if (month < paidLeaveStartMonth()) return null;
-  const claims = await Leave.find({ employeeId: employee.employeeId, status: { $in: ['PENDING', 'APPROVED'] }, leaveType: { $ne: 'UNPAID' }, usePaidLeave: { $ne: false }, ...(excludeLeaveId ? { _id: { $ne: excludeLeaveId } } : {}) }).select('startDate endDate status days usePaidLeave').lean();
+  const [claims, ledgerToMonth] = await Promise.all([
+    Leave.find({ employeeId: employee.employeeId, status: { $in: ['PENDING', 'APPROVED'] }, leaveType: { $ne: 'UNPAID' }, usePaidLeave: { $ne: false }, ...(excludeLeaveId ? { _id: { $ne: excludeLeaveId } } : {}) }).select('startDate endDate status days usePaidLeave').lean(),
+    loadPaidLeaveLedger([employee], month)
+  ]);
   const lastMonth = claims.reduce((last: string, leave: any) => leave.endDate.slice(0, 7) > last ? leave.endDate.slice(0, 7) : last, month);
-  const ledger = await loadPaidLeaveLedger([employee], lastMonth);
+  const ledger = lastMonth === month ? ledgerToMonth : await loadPaidLeaveLedger([employee], lastMonth);
   const closing = (m: string) => ledger.get(m)?.get(employee.employeeId)?.closing;
   // Pending paid requests hold back the days they will use, earliest first: never more than was left when they start.
   const reservedBy = new Map<string, number>();
@@ -61,13 +65,18 @@ async function paidLeaveAvailable(employee: any, month: string, excludeLeaveId?:
 const noPaidLeaveLeft = (month: string, who = 'You have') => `${who} no paid leave left for ${monthName(month)}. Submit it without paid leave; the days will be LOP.`;
 router.get('/employee/leaves/balance', requireAuth, requireEmployee, async (req, res, next) => { try {
   const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).default(businessDate().slice(0, 7)).parse(req.query.month || undefined);
-  const employee = await Employee.findOne({ employeeId: req.auth!.employeeId }).select('employeeId name department joiningDate leavingDate officeId').lean();
+  const employee = await ownEmployee(req);
   if (!employee) return res.status(404).json({ error: 'Employee not found' });
-  const [row] = await paidLeaveRows([employee], month);
-  res.json({ month, policyStartMonth: paidLeaveStartMonth(), ...row, available: await paidLeaveAvailable(employee, month) });
+  const [[row], available] = await Promise.all([paidLeaveRows([employee], month), paidLeaveAvailable(employee, month)]);
+  res.json({ month, policyStartMonth: paidLeaveStartMonth(), ...row, available });
 } catch (e) { next(e); } });
 router.post('/employee/leaves', requireAuth, requireEmployee, async (req, res, next) => { try { const input = parse(employeeLeaveRequestSchema, req.body); const employeeId = req.auth!.employeeId!; const employee = await Employee.findOne({ employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Active employee not found' }); const overlap = await Leave.exists({ employeeId: employee.employeeId, status: { $in: ['PENDING', 'APPROVED'] }, startDate: { $lte: input.endDate }, endDate: { $gte: input.startDate } }); if (overlap) return res.status(409).json({ error: 'There is already a pending or approved leave covering some of these dates.' }); const usePaidLeave = input.leaveType !== 'UNPAID' && input.usePaidLeave === true; if (usePaidLeave && await paidLeaveAvailable(employee, input.startDate.slice(0, 7)) === 0) return res.status(409).json({ error: noPaidLeaveLeft(input.startDate.slice(0, 7)) }); const days = leaveDays(input.startDate, input.endDate); const leave = await Leave.create({ ...input, usePaidLeave, employeeId, employeeName: employee.name, status: 'PENDING', days }); await audit(req, 'LEAVE_REQUESTED', employeeId, { leaveId: leave.id, status: 'PENDING', usePaidLeave }); res.status(201).json(leave); } catch (e) { next(e); } });
 router.delete('/employee/leaves/:leaveId', requireAuth, requireEmployee, async (req, res, next) => { try { const leave = await Leave.findOneAndDelete({ _id: req.params.leaveId, employeeId: req.auth!.employeeId, status: 'PENDING' }).lean(); if (!leave) return res.status(404).json({ error: 'Only your own pending leave requests can be cancelled.' }); await audit(req, 'LEAVE_CANCELLED', leave.employeeId, { leaveId: String(leave._id) }); res.json({ ok: true }); } catch (e) { next(e); } });
+// The signed-in employee's own record, remembered briefly (read-only pages only; changes read the database).
+const ownEmployee = async (req: Request, activeOnly = false) => {
+  const employee: any = await rememberedEmployee(req.auth!.employeeId!, () => Employee.findOne({ employeeId: req.auth!.employeeId }).lean());
+  return employee && (!activeOnly || employee.status === 'ACTIVE') ? employee : null;
+};
 const parse = <T>(schema: z.ZodType<T>, data: unknown) => { const result = schema.safeParse(data); if (!result.success) { const issue = result.error.issues[0]; throw Object.assign(new Error(issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Some of the information provided is invalid.'), { status: 400, details: result.error.flatten() }); } const value: any = result.data; if (value?.startDate && value?.endDate && value.endDate < value.startDate) throw Object.assign(new Error('End date must be on or after start date'), { status: 400 }); if (value?.publishAt && value?.expiresAt && value.expiresAt <= value.publishAt) throw Object.assign(new Error('Expiry must be after publication'), { status: 400 }); return result.data; };
 const validateTargets = async (officeIds: string[] = [], departments: string[] = []) => {
   const offices = officeIds.length ? await Office.find({ _id: { $in: officeIds } }).select('_id').lean() : [];
@@ -79,7 +88,7 @@ const validateTargets = async (officeIds: string[] = [], departments: string[] =
 };
 const employeeAudience = (employee: any, targetRoles: string[], officeIds: any[], departments: string[]) => targetRoles.includes('EMPLOYEE') && (!officeIds.length || officeIds.some(id => String(id) === String(employee.officeId))) && (!departments.length || departments.includes(employee.department));
 const visibleAnnouncementQuery = (employee: any, now = new Date()) => ({ status: 'PUBLISHED', $or: [{ publishAt: { $exists: false } }, { publishAt: { $lte: now } }], $and: [{ $or: [{ expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }] }, { $or: [{ targetRoles: 'EMPLOYEE' }, { targetRoles: { $size: 0 } }] }, { $or: [{ officeIds: { $size: 0 } }, ...(employee.officeId ? [{ officeIds: employee.officeId }] : [{ officeIds: { $size: 0 } }])] }, { $or: [{ departments: { $size: 0 } }, ...(employee.department ? [{ departments: employee.department }] : [{ departments: { $size: 0 } }])] }] });
-async function ensureEmployeeNotifications(employee: any) { const announcements = await Announcement.find(visibleAnnouncementQuery(employee)).select('_id title body').lean(); if (announcements.length) await Notification.bulkWrite(announcements.map(announcement => ({ updateOne: { filter: { employeeId: employee.employeeId, announcementId: announcement._id }, update: { $setOnInsert: { employeeId: employee.employeeId, type: 'ANNOUNCEMENT', announcementId: announcement._id, title: announcement.title, body: announcement.body } }, upsert: true } })), { ordered: false }); }
+async function ensureEmployeeNotifications(employee: any, visible?: any[]) { const announcements = visible ?? await Announcement.find(visibleAnnouncementQuery(employee)).select('_id title body').lean(); if (announcements.length) await Notification.bulkWrite(announcements.map(announcement => ({ updateOne: { filter: { employeeId: employee.employeeId, announcementId: announcement._id }, update: { $setOnInsert: { employeeId: employee.employeeId, type: 'ANNOUNCEMENT', announcementId: announcement._id, title: announcement.title, body: announcement.body } }, upsert: true } })), { ordered: false }); }
 const validOfficeLocation = (office: any): office is { _id: any; name: string; locationLabel?: string; latitude: number; longitude: number; radiusMeters: number; maxGpsAccuracyMeters?: number } => office && Number.isFinite(office.latitude) && office.latitude >= -90 && office.latitude <= 90 && Number.isFinite(office.longitude) && office.longitude >= -180 && office.longitude <= 180 && Number.isFinite(office.radiusMeters) && office.radiusMeters > 0 && Number.isFinite(office.maxGpsAccuracyMeters ?? env.MAX_GPS_ACCURACY_METERS) && (office.maxGpsAccuracyMeters ?? env.MAX_GPS_ACCURACY_METERS) > 0;
 
 // An employee's assigned office is used only while it is active; otherwise fall back to the active office.
@@ -110,9 +119,11 @@ router.post('/auth/employee/login', async (req, res, next) => { try {
   res.json(sessionPayload(user, { name: employee.name, faceVerificationStatus: employee.faceVerificationStatus }));
 } catch (e) { next(e); } });
 router.get('/auth/session', requireAuth, async (req, res, next) => { try {
-  const user = await User.findById(req.auth!.sub).select('loginId role employeeId mustChangePassword').lean();
+  const [user, employee] = await Promise.all([
+    User.findById(req.auth!.sub).select('loginId role employeeId mustChangePassword').lean(),
+    req.auth!.employeeId ? ownEmployee(req) : null
+  ]);
   if (!user) return res.status(401).json({ error: 'Your session is no longer valid. Please sign in again.' });
-  const employee = user.employeeId ? await Employee.findOne({ employeeId: user.employeeId }).select('name').lean() : null;
   res.json({ role: user.role, loginId: user.loginId, employeeId: user.employeeId, mustChangePassword: false, name: employee?.name });
 } catch (e) { next(e); } });
 router.post('/auth/change-password', requireAuth, async (req, res, next) => { try {
@@ -166,9 +177,12 @@ router.get('/admin/leaves', requireAuth, requireAdmin, async (req, res, next) =>
 // leave days in the month, including approved leave booked for later in the month, and the closing balance.
 const monthParam = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must use YYYY-MM');
 const paidLeaveRows = async (employees: any[], month: string) => {
-  const months = (await loadPaidLeaveLedger(employees, month)).get(month);
   const { end } = monthBounds(month);
-  const pending = await Leave.find({ employeeId: { $in: employees.map(employee => employee.employeeId) }, status: 'PENDING', usePaidLeave: true, startDate: { $lte: end } }).select('employeeId days').lean();
+  const [ledger, pending] = await Promise.all([
+    loadPaidLeaveLedger(employees, month),
+    Leave.find({ employeeId: { $in: employees.map(employee => employee.employeeId) }, status: 'PENDING', usePaidLeave: true, startDate: { $lte: end } }).select('employeeId days').lean()
+  ]);
+  const months = ledger.get(month);
   const pendingPaid = (employeeId: string) => pending.filter(leave => leave.employeeId === employeeId).reduce((sum, leave) => sum + leave.days, 0);
   return employees.map(employee => {
     const value = months?.get(employee.employeeId);
@@ -440,16 +454,20 @@ const forEmployee = (row: any) => { if (!row) return row; const { manuallyAdjust
 // using the same calculation as the admin report and payroll.
 router.get('/employee/attendance/month', requireAuth, requireEmployee, async (req, res, next) => { try {
   const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).default(businessDate().slice(0, 7)).parse(req.query.month || undefined);
-  const employee = await Employee.findOne({ employeeId: req.auth!.employeeId }).select('employeeId name department joiningDate leavingDate officeId').lean();
-  if (!employee) return res.status(404).json({ error: 'Employee not found' });
+  // Everything is read at once: the employee's own record is needed only to build the month, not to find its data.
+  const employeeId = req.auth!.employeeId!;
+  const employeeLoading = ownEmployee(req);
   const { start, end } = monthBounds(month);
-  const [attendance, leaves, holidays, first] = await Promise.all([
-    Attendance.find({ employeeId: employee.employeeId, date: { $gte: start, $lte: end } }).lean(),
-    Leave.find({ employeeId: employee.employeeId, status: 'APPROVED', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
+  const [employee, attendance, leaves, holidays, first, ledger] = await Promise.all([
+    employeeLoading,
+    Attendance.find({ employeeId, date: { $gte: start, $lte: end } }).lean(),
+    Leave.find({ employeeId, status: 'APPROVED', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
     Holiday.find({ status: 'ACTIVE', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
-    Attendance.findOne({ employeeId: employee.employeeId }).sort({ date: 1 }).select('date').lean()
+    Attendance.findOne({ employeeId }).sort({ date: 1 }).select('date').lean(),
+    loadPaidLeaveLedgerFor([employeeId], employeeLoading.then(found => found ? [found] : []), month)
   ]);
-  const paidLeaveOpening = await loadPaidLeaveOpening([employee], month);
+  if (!employee) return res.status(404).json({ error: 'Employee not found' });
+  const paidLeaveOpening = openingFor(ledger, month);
   const report = buildMonthlyAttendance({ month, employees: [employee], attendance, leaves, holidays, paidLeaveOpening });
   const summary: any = report.summaries[0];
   const joined = employee.joiningDate ? new Date(employee.joiningDate).toISOString().slice(0, 7) : undefined;
@@ -471,15 +489,16 @@ router.get('/admin/reports/monthly', requireAuth, requireAdmin, async (req, res,
     const employees = await Employee.find(employeesForMonth(start, employeeId === 'ALL' ? {} : { employeeId })).select('employeeId name department joiningDate leavingDate officeId').sort({ employeeId: 1 }).lean();
     if (employeeId !== 'ALL' && !employees.length) return res.status(404).json({ error: 'Employee not found for this month' });
     const ids = employees.map(employee => employee.employeeId);
-    const [attendance, leaves, holidays, offices] = await Promise.all([
+    const [attendance, leaves, holidays, offices, paidLeaveOpening] = await Promise.all([
       Attendance.find({ employeeId: { $in: ids }, date: { $gte: start, $lte: end } }).sort({ date: 1, employeeId: 1 }).lean(),
       Leave.find({ employeeId: { $in: ids }, status: 'APPROVED', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
       Holiday.find({ status: 'ACTIVE', startDate: { $lte: end }, endDate: { $gte: start } }).lean(),
-      Office.find().select('name locationLabel').lean()
+      Office.find().select('name locationLabel').lean(),
+      loadPaidLeaveOpening(employees, month)
     ]);
-    const report = buildMonthlyAttendance({ employees, attendance, leaves, holidays, offices, month, paidLeaveOpening: await loadPaidLeaveOpening(employees, month) });
+    const report = buildMonthlyAttendance({ employees, attendance, leaves, holidays, offices, month, paidLeaveOpening });
     if (selectedDate) report.rows = report.rows.filter(row => row.date === selectedDate);
-    await audit(req, 'MONTHLY_ATTENDANCE_VIEWED', employeeId, { month, employeeCount: employees.length });
+    auditInBackground(req, 'MONTHLY_ATTENDANCE_VIEWED', employeeId, { month, employeeCount: employees.length });
     if (req.query.format === 'csv') {
       await audit(req, 'MONTHLY_ATTENDANCE_EXPORTED', employeeId, { month, employeeCount: employees.length });
       return res.type('text/csv').set('Content-Disposition', `attachment; filename="attendance-${month}-${employeeId.toLowerCase()}.csv"`).send(monthlyCsv(report));
@@ -491,13 +510,14 @@ router.get('/admin/reports/yearly', requireAuth, requireAdmin, async (req, res, 
   const employeeId = employeeIdSchema.parse(req.query.employeeId); const year = z.string().regex(/^\d{4}$/).parse(req.query.year);
   const employee = await Employee.findOne({ employeeId }).select('employeeId name department joiningDate leavingDate officeId').lean();
   if (!employee) return res.status(404).json({ error: 'Employee not found' });
-  const [attendance, leaves, holidays, firstRecord] = await Promise.all([
+  const currentMonth = businessDate().slice(0, 7);
+  const [attendance, leaves, holidays, firstRecord, ledger] = await Promise.all([
     Attendance.find({ employeeId, date: { $gte: `${year}-01-01`, $lte: `${year}-12-31` } }).lean(),
     Leave.find({ employeeId, status: 'APPROVED', startDate: { $lte: `${year}-12-31` }, endDate: { $gte: `${year}-01-01` } }).lean(),
     Holiday.find({ status: 'ACTIVE', startDate: { $lte: `${year}-12-31` }, endDate: { $gte: `${year}-01-01` } }).lean(),
-    Attendance.findOne().sort({ date: 1 }).select('date').lean()
+    Attendance.findOne().sort({ date: 1 }).select('date').lean(),
+    loadPaidLeaveLedger([employee], `${year}-12` < currentMonth ? `${year}-12` : currentMonth)
   ]);
-  const currentMonth = businessDate().slice(0, 7);
   // The report starts when there is data for this employee: the later of the first attendance
   // record in the system (when the app went live) and the employee's joining month.
   const joinedDate = employee.joiningDate ? new Date(employee.joiningDate).toISOString().slice(0, 10) : undefined;
@@ -505,7 +525,6 @@ router.get('/admin/reports/yearly', requireAuth, requireAdmin, async (req, res, 
   const startMonth = startDate?.slice(0, 7) ?? currentMonth;
   // Days before the start are not counted at all (not as absent or LOP).
   const reportEmployee = { ...employee, joiningDate: startDate ?? employee.joiningDate };
-  const ledger = await loadPaidLeaveLedger([employee], `${year}-12` < currentMonth ? `${year}-12` : currentMonth);
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`).map(month => {
     if (month > currentMonth || month < startMonth) return { month, noData: true, present: 0, late: 0, halfDays: 0, absent: 0, lopDays: 0, hours: 0 };
     const summary: any = buildMonthlyAttendance({ month, employees: [reportEmployee], attendance: attendance.filter((row: any) => row.date.startsWith(month)), leaves, holidays, paidLeaveOpening: openingFor(ledger, month) }).summaries[0];
@@ -597,8 +616,8 @@ router.delete('/admin/holidays/:holidayId', requireAuth, requireAdmin, async (re
   if (!holiday) return res.status(404).json({ error: 'Holiday not found' }); await audit(req, 'HOLIDAY_ARCHIVED', String(holiday._id)); res.json(holiday);
 } catch (e) { next(e); } });
 const holidayAudienceQuery = (employee: any) => ({ status: 'ACTIVE', $or: [{ officeIds: { $size: 0 } }, ...(employee.officeId ? [{ officeIds: employee.officeId }] : [])], $and: [{ $or: [{ departments: { $size: 0 } }, ...(employee.department ? [{ departments: employee.department }] : [])] }] });
-router.get('/employee/holidays', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await Employee.findOne({ employeeId: req.auth!.employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); res.json(await Holiday.find(holidayAudienceQuery(employee)).sort({ startDate: 1 }).lean()); } catch (e) { next(e); } });
-router.get('/employee/holidays/:holidayId', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await Employee.findOne({ employeeId: req.auth!.employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); const holiday = await Holiday.findOne({ _id: req.params.holidayId, ...holidayAudienceQuery(employee) }).lean(); if (!holiday) return res.status(404).json({ error: 'Holiday not found' }); res.json(holiday); } catch (e) { next(e); } });
+router.get('/employee/holidays', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await ownEmployee(req, true); if (!employee) return res.status(404).json({ error: 'Employee not found' }); res.json(await Holiday.find(holidayAudienceQuery(employee)).sort({ startDate: 1 }).lean()); } catch (e) { next(e); } });
+router.get('/employee/holidays/:holidayId', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await ownEmployee(req, true); if (!employee) return res.status(404).json({ error: 'Employee not found' }); const holiday = await Holiday.findOne({ _id: req.params.holidayId, ...holidayAudienceQuery(employee) }).lean(); if (!holiday) return res.status(404).json({ error: 'Holiday not found' }); res.json(holiday); } catch (e) { next(e); } });
 
 router.get('/admin/announcements', requireAuth, requireAdmin, async (req, res, next) => { try { const status = z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED', 'EXPIRED']).optional().parse(req.query.status); const search = z.string().trim().max(160).optional().parse(req.query.search); const query: any = { ...(status === 'EXPIRED' ? { $or: [{ status: 'EXPIRED' }, { status: 'PUBLISHED', expiresAt: { $lte: new Date() } }] } : status ? { status } : {}), ...(search ? { title: new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') } : {}) }; res.json(await Announcement.find(query).sort({ createdAt: -1 }).lean()); } catch (e) { next(e); } });
 // After an announcement is created, edited or published, push it to phones if it is now live (sent once).
@@ -607,9 +626,9 @@ router.post('/admin/announcements', requireAuth, requireAdmin, async (req, res, 
 router.patch('/admin/announcements/:announcementId', requireAuth, requireAdmin, async (req, res, next) => { try { const input = parse(announcementPatchSchema, req.body); const current = await Announcement.findById(req.params.announcementId).lean(); if (!current) return res.status(404).json({ error: 'Announcement not found' }); if (current.status !== 'DRAFT' && (input.title || input.body || input.officeIds || input.departments || input.targetRoles)) return res.status(400).json({ error: 'Only draft announcements can change content or audience' }); if (input.officeIds || input.departments) await validateTargets(input.officeIds ?? [], input.departments ?? []); const announcement = await Announcement.findByIdAndUpdate(req.params.announcementId, { ...input, updatedBy: req.auth!.loginId }, { new: true, runValidators: true }).lean(); await audit(req, 'ANNOUNCEMENT_UPDATED', current.id, { fields: Object.keys(input) }); res.json(announcement); } catch (e) { next(e); } });
 router.post('/admin/announcements/:announcementId/publish', requireAuth, requireAdmin, async (req, res, next) => { try { const current = await Announcement.findById(req.params.announcementId).lean(); if (!current) return res.status(404).json({ error: 'Announcement not found' }); if (current.status !== 'DRAFT') return res.status(400).json({ error: 'Only draft announcements can be published' }); if (current.expiresAt && current.expiresAt <= new Date()) return res.status(400).json({ error: 'Announcement has already expired' }); const announcement = await Announcement.findByIdAndUpdate(current._id, { status: 'PUBLISHED', publishAt: current.publishAt ?? new Date(), publishedBy: req.auth!.loginId, updatedBy: req.auth!.loginId }, { new: true }).lean(); await audit(req, 'ANNOUNCEMENT_PUBLISHED', current.id); res.json(announcement); } catch (e) { next(e); } });
 router.post('/admin/announcements/:announcementId/archive', requireAuth, requireAdmin, async (req, res, next) => { try { const announcement = await Announcement.findByIdAndUpdate(req.params.announcementId, { status: 'ARCHIVED', archivedBy: req.auth!.loginId, updatedBy: req.auth!.loginId }, { new: true }).lean(); if (!announcement) return res.status(404).json({ error: 'Announcement not found' }); await audit(req, 'ANNOUNCEMENT_ARCHIVED', announcement.id); res.json(announcement); } catch (e) { next(e); } });
-router.get('/employee/announcements', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await Employee.findOne({ employeeId: req.auth!.employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await ensureEmployeeNotifications(employee); const [announcements, notifications] = await Promise.all([Announcement.find(visibleAnnouncementQuery(employee)).sort({ publishAt: -1, createdAt: -1 }).lean(), Notification.find({ employeeId: employee.employeeId }).select('announcementId readAt').lean()]); const reads = new Map(notifications.map(item => [String(item.announcementId), item.readAt])); res.json(announcements.map(item => ({ ...item, readAt: reads.get(String(item._id)) ?? null }))); } catch (e) { next(e); } });
-router.get('/employee/announcements/:announcementId', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await Employee.findOne({ employeeId: req.auth!.employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); const announcement = await Announcement.findOne({ _id: req.params.announcementId, ...visibleAnnouncementQuery(employee) }).lean(); if (!announcement) return res.status(404).json({ error: 'Announcement not found' }); await ensureEmployeeNotifications(employee); const notification = await Notification.findOne({ employeeId: employee.employeeId, announcementId: announcement._id }).select('readAt').lean(); res.json({ ...announcement, readAt: notification?.readAt ?? null }); } catch (e) { next(e); } });
-router.get('/employee/notifications', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await Employee.findOne({ employeeId: req.auth!.employeeId, status: 'ACTIVE' }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await ensureEmployeeNotifications(employee); res.json(await Notification.find({ employeeId: employee.employeeId }).sort({ createdAt: -1 }).lean()); } catch (e) { next(e); } });
+router.get('/employee/announcements', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await ownEmployee(req, true); if (!employee) return res.status(404).json({ error: 'Employee not found' }); const [announcements, notifications] = await Promise.all([Announcement.find(visibleAnnouncementQuery(employee)).sort({ publishAt: -1, createdAt: -1 }).lean(), Notification.find({ employeeId: employee.employeeId }).select('announcementId readAt').lean()]); const reads = new Map(notifications.map(item => [String(item.announcementId), item.readAt])); const missing = announcements.filter(item => !reads.has(String(item._id))); if (missing.length) await ensureEmployeeNotifications(employee, missing); res.json(announcements.map(item => ({ ...item, readAt: reads.get(String(item._id)) ?? null }))); } catch (e) { next(e); } });
+router.get('/employee/announcements/:announcementId', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await ownEmployee(req, true); if (!employee) return res.status(404).json({ error: 'Employee not found' }); const announcement = await Announcement.findOne({ _id: req.params.announcementId, ...visibleAnnouncementQuery(employee) }).lean(); if (!announcement) return res.status(404).json({ error: 'Announcement not found' }); await ensureEmployeeNotifications(employee); const notification = await Notification.findOne({ employeeId: employee.employeeId, announcementId: announcement._id }).select('readAt').lean(); res.json({ ...announcement, readAt: notification?.readAt ?? null }); } catch (e) { next(e); } });
+router.get('/employee/notifications', requireAuth, requireEmployee, async (req, res, next) => { try { const employee = await ownEmployee(req, true); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await ensureEmployeeNotifications(employee); res.json(await Notification.find({ employeeId: employee.employeeId }).sort({ createdAt: -1 }).lean()); } catch (e) { next(e); } });
 router.patch('/employee/notifications/:notificationId/read', requireAuth, requireEmployee, async (req, res, next) => { try { const notification = await Notification.findOneAndUpdate({ _id: req.params.notificationId, employeeId: req.auth!.employeeId }, { readAt: new Date() }, { new: true }).lean(); if (!notification) return res.status(404).json({ error: 'Notification not found' }); res.json(notification); } catch (e) { next(e); } });
 router.patch('/employee/announcements/:announcementId/read', requireAuth, requireEmployee, async (req, res, next) => { try { const notification = await Notification.findOneAndUpdate({ announcementId: req.params.announcementId, employeeId: req.auth!.employeeId }, { readAt: new Date() }, { new: true }).lean(); if (!notification) return res.status(404).json({ error: 'Announcement not found' }); res.json(notification); } catch (e) { next(e); } });
 const periodProblem = (period: string) => { const current = businessDate().slice(0, 7); if (period > current) return 'Payroll cannot be generated for a future month.'; if (period === current && businessDate() !== monthBounds(period).end) return `Payroll for this month can be generated from ${monthBounds(period).end}, once the month is complete.`; return null; };

@@ -120,8 +120,10 @@ export async function sendDueAnnouncementPushes(now = new Date()) {
 let timer: NodeJS.Timeout | undefined;
 /** For admins: how many active employees can be reached, and on how many devices. */
 export async function pushReach() {
-  const active = (await Employee.find({ status: 'ACTIVE' }).select('employeeId').lean()).map(employee => employee.employeeId);
-  const devices = await PushDevice.find({ employeeId: { $in: active } }).select('employeeId kind').lean();
+  const [employees, allDevices] = await Promise.all([Employee.find({ status: 'ACTIVE' }).select('employeeId').lean(), PushDevice.find().select('employeeId kind').lean()]);
+  const active = employees.map(employee => employee.employeeId);
+  const activeIds = new Set(active);
+  const devices = allDevices.filter(device => activeIds.has(device.employeeId));
   return { webPushConfigured, activeEmployees: active.length, employeesReachable: new Set(devices.map(device => device.employeeId)).size, devices: devices.length, webDevices: devices.filter(device => device.kind === 'web').length, appDevices: devices.filter(device => device.kind === 'expo').length };
 }
 

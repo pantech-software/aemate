@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DatePicker } from './DatePicker';
 import { SearchSelect } from './SearchSelect';
-import type { Session } from './session';
+import { readCached, type Session } from './session';
 import { businessDate, formatDate, formatDateTime, istInputToIso, isoToIstInput } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
 import { markAnnouncementSeen, OPEN_ANNOUNCEMENT_EVENT, takeAnnouncementToOpen } from './NotificationBell';
@@ -46,8 +46,8 @@ function HolidayItem({ holiday, today, children }: { holiday: any; today: string
 // ---- employee: holidays ---------------------------------------------------
 
 export function EmployeeHolidayPage({ session, api }: Props) {
-  const [items, setItems] = useState<any[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [items, setItems] = useState<any[]>(() => readCached('/employee/holidays') ?? []);
+  const [loaded, setLoaded] = useState(() => readCached('/employee/holidays') !== undefined);
   const [error, setError] = useState('');
   const [showPast, setShowPast] = useState(false);
   useEffect(() => { void api('/employee/holidays', {}, session).then(list => setItems(list ?? [])).catch(e => setError(e.message)).finally(() => setLoaded(true)); }, []);
@@ -101,8 +101,8 @@ function scheduleHint(showFrom?: string, hideAfter?: string) {
 }
 
 export function EmployeeAnnouncementPage({ session, api }: Props) {
-  const [items, setItems] = useState<any[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [items, setItems] = useState<any[]>(() => readCached('/employee/announcements') ?? []);
+  const [loaded, setLoaded] = useState(() => readCached('/employee/announcements') !== undefined);
   const [selected, setSelected] = useState<any>(null);
   const [openedNow, setOpenedNow] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -203,8 +203,8 @@ const STATUS_LABEL: Record<string, string> = { ACTIVE: 'Published', INACTIVE: 'H
 const statusTag = (status: string) => <span className={`tag ${status === 'ACTIVE' || status === 'PUBLISHED' ? 'tag-good' : status === 'DRAFT' ? 'tag-warn' : 'tag-muted'}`}>{STATUS_LABEL[status] ?? status}</span>;
 
 export function AdminHolidayPage({ session, api }: Props) {
-  const [holidays, setHolidays] = useState<any[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [holidays, setHolidays] = useState<any[]>(() => readCached('/admin/holidays') ?? []);
+  const [loaded, setLoaded] = useState(() => readCached('/admin/holidays') !== undefined);
   const [editing, setEditing] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -267,15 +267,15 @@ export function AdminHolidayPage({ session, api }: Props) {
 // ---- admin: announcements --------------------------------------------------
 
 export function AdminAnnouncementPage({ session, api }: Props) {
-  const [items, setItems] = useState<any[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [items, setItems] = useState<any[]>(() => readCached('/admin/announcements') ?? []);
+  const [loaded, setLoaded] = useState(() => readCached('/admin/announcements') !== undefined);
   const [editing, setEditing] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const [reach, setReach] = useState<any>(null);
+  const [reach, setReach] = useState<any>(() => readCached('/admin/push/reach') ?? null);
   const load = async () => {
     const list = (await api(`/admin/announcements${status ? `?status=${status}` : ''}`, {}, session)) ?? [];
     setItems(list); setLoaded(true);

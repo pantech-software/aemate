@@ -1,14 +1,14 @@
 import { businessDate } from '../dates';
 import { DatePicker } from '../DatePicker';
 import React, { useEffect, useMemo, useState } from 'react';
-import { api, type Session } from '../session';
+import { api, readCached, type Session } from '../session';
 import { confirmDialog, Modal, Notice, PageHeader, PasswordInput, Shell } from '../Shell';
 
 const blankForm = { employeeId: '', name: '', email: '', phone: '', department: '', designation: '', joiningDate: businessDate() };
 
 export default function AdminEmployees({ session }: { session: Session }) {
-  const [employees, setEmployees] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [employees, setEmployees] = useState<any[]>(() => readCached('/admin/employees') ?? []);
+  const [loading, setLoading] = useState(() => readCached('/admin/employees') === undefined);
   const [search, setSearch] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [creating, setCreating] = useState(false);

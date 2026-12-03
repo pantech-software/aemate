@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, type Session } from '../session';
+import { api, ApiError, readCached, type Session } from '../session';
 import { createPollGate } from '../polling';
 import { businessDate, formatDate, formatDuration, formatTime, greeting } from '../dates';
 import { getBestLocation, gpsStatus, isDesktop, readyFix, startGpsWarmup, subscribeGps, type GpsStatus, type Point } from '../geo';
@@ -11,6 +11,21 @@ type Phase = 'idle' | 'locating' | 'submitting';
 type Message = { kind: 'success' | 'error' | 'info' | 'warning'; text: string } | null;
 
 const REFRESH_EVERY_MS = 60_000;
+const monthPath = (month: string) => `/employee/attendance/month?month=${month}`;
+const previousMonthOf = (month: string) => { const date = new Date(`${month}-01T00:00:00Z`); date.setUTCMonth(date.getUTCMonth() - 1); return date.toISOString().slice(0, 7); };
+const workRows = (result: any) => (result?.rows ?? []).filter((row: any) => row.status !== 'WEEKLY_OFF');
+// Last 7 days with the same status rules as Attendance history (late, half day, absent after 12:00), not the status saved at punch time.
+const lastSevenDays = (current: any, previous: any) => {
+  const rows = workRows(current).concat(workRows(previous));
+  return rows.filter((row: any, index: number) => rows.findIndex((other: any) => other.date === row.date) === index).slice(0, 7);
+};
+/** What the page showed last time (this session), so it opens at once and then refreshes. */
+const cachedHome = () => {
+  const month = businessDate().slice(0, 7);
+  const me = readCached('/employee/me'), today = readCached('/employee/attendance/today'), current = readCached(monthPath(month));
+  if (me === undefined || today === undefined || current === undefined) return null;
+  return { me, today, recent: lastSevenDays(current, readCached(monthPath(previousMonthOf(month)))) };
+};
 
 function useNow(intervalMs: number) {
   const [now, setNow] = useState(() => new Date());
@@ -19,21 +34,20 @@ function useNow(intervalMs: number) {
 }
 
 export default function EmployeeDashboard({ session }: { session: Session }) {
-  const [profile, setProfile] = useState<any>();
-  const [today, setToday] = useState<any>(null);
-  const [recent, setRecent] = useState<any[]>([]);
-  // Last 7 days with the same status rules as Attendance history (late, half day, absent after 12:00), not the status saved at punch time.
+  const [cached] = useState(cachedHome);
+  const [profile, setProfile] = useState<any>(cached?.me);
+  const [today, setToday] = useState<any>(cached?.today ?? null);
+  const [recent, setRecent] = useState<any[]>(cached?.recent ?? []);
   const loadRecentDays = async () => {
     const month = businessDate().slice(0, 7);
-    const rowsOf = (result: any) => (result?.rows ?? []).filter((row: any) => row.status !== 'WEEKLY_OFF');
-    let rows = rowsOf(await api(`/employee/attendance/month?month=${month}`, {}, session));
-    if (rows.length < 7) {
-      const previous = new Date(`${month}-01T00:00:00Z`); previous.setUTCMonth(previous.getUTCMonth() - 1);
-      rows = rows.concat(rowsOf(await api(`/employee/attendance/month?month=${previous.toISOString().slice(0, 7)}`, {}, session).catch(() => null)));
-    }
-    return rows.filter((row: any, index: number) => rows.findIndex((other: any) => other.date === row.date) === index).slice(0, 7);
+    const previousMonth = previousMonthOf(month);
+    // In the first days of a month the last 7 days reach into the previous one: ask for both at once.
+    const early = Number(businessDate().slice(8, 10)) < 10;
+    const [current, previous] = await Promise.all([api(monthPath(month), {}, session), early ? api(monthPath(previousMonth), {}, session).catch(() => null) : null]);
+    if (!early && workRows(current).length < 7) return lastSevenDays(current, await api(monthPath(previousMonth), {}, session).catch(() => null));
+    return lastSevenDays(current, previous);
   };
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(!!cached);
   const [phase, setPhase] = useState<Phase>('idle');
   const [message, setMessage] = useState<Message>(null);
   const [location, setLocation] = useState<LocationResult | null>(null);
