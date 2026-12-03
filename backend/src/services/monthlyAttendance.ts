@@ -115,7 +115,10 @@ export function buildMonthlyAttendance(input: MonthlyAttendanceInput) {
       else if (leave || status === 'ON_LEAVE') {
         // Days are visited in date order, so the earliest leave days use the paid balance first.
         status = 'ON_LEAVE'; onLeave++;
-        const paid = leave?.leaveType !== 'UNPAID' && (paidLeaveCredits === undefined || paidLeaveCredits > 0);
+        // Paid only if the leave uses paid leave (unset on older leave, which used the balance automatically)
+        // and, under the paid leave policy, a paid day is still left this month.
+        const wantsPaid = !leave || (leave.leaveType !== 'UNPAID' && leave.usePaidLeave !== false);
+        const paid = wantsPaid && (paidLeaveCredits === undefined || paidLeaveCredits > 0);
         if (paid) { paidLeave++; if (paidLeaveCredits !== undefined) paidLeaveCredits--; } else { unpaidLeave++; lopDays++; }
         leavePaid = paid;
       }

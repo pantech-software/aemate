@@ -11,7 +11,7 @@ const shortDate = (ymd: string) => formatDate(ymd, { weekday: false }).replace(/
 const statusTone = (status: string) => ['PRESENT'].includes(status) ? 'tag-good' : ['ABSENT', 'INCOMPLETE'].includes(status) ? 'tag-bad' : ['LATE', 'HALF_DAY', 'EARLY_LEAVE'].includes(status) ? 'tag-warn' : '';
 
 export default function AdminAttendance({ session }: { session: Session }) {
-  const [period, setPeriod] = useState<Period>('today');
+  const [period, setPeriod] = useState<Period>('month');
   const [pickedDay, setPickedDay] = useState(businessDate());
   const [pickedMonth, setPickedMonth] = useState(businessMonth());
   const range = useMemo(() => periodRange(period, pickedDay, pickedMonth), [period, pickedDay, pickedMonth]);

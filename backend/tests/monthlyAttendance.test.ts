@@ -135,3 +135,15 @@ describe('half day reporting', () => {
     expect(summary).toMatchObject({ lateMarks: 3, halfDayMarks: 1, lateAdjustment: 0.5, halfDays: 2 });
   });
 });
+
+describe('choosing paid leave', () => {
+  it('keeps leave unpaid when the employee did not choose paid leave, and keeps the balance', () => {
+    const leaves = [
+      { employeeId: 'AE100', status: 'APPROVED', leaveType: 'CASUAL', usePaidLeave: false, startDate: '2026-01-05', endDate: '2026-01-05' },
+      { employeeId: 'AE100', status: 'APPROVED', leaveType: 'SICK', usePaidLeave: true, startDate: '2026-01-07', endDate: '2026-01-08' }
+    ];
+    const report = buildMonthlyAttendance({ month: '2026-01', employees: [{ employeeId: 'AE100', name: 'A' }], attendance: [], leaves, holidays: [], paidLeaveOpening: new Map([['AE100', 1]]) });
+    expect(report.summaries[0]).toMatchObject({ onLeave: 3, paidLeave: 1, unpaidLeave: 2, paidLeaveBalance: 0 });
+    expect(report.rows.filter(row => row.status === 'ON_LEAVE').map(row => [row.date, row.leavePaid])).toEqual([['2026-01-05', false], ['2026-01-07', true], ['2026-01-08', false]]);
+  });
+});

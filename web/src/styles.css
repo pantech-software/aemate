@@ -585,3 +585,20 @@ button.danger-solid:hover:not(:disabled) { background: #a92840; border-color: #a
   .confirm-dialog { width: 100%; max-height: none; border-radius: 16px; padding: 22px 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .confirm-backdrop, .confirm-dialog { animation: none; } }
+
+/* Paid leave choice on leave forms */
+.paid-choice { border: 1px solid var(--border-strong); border-radius: 14px; padding: 12px 14px; display: grid; gap: 10px; background: var(--surface-2); }
+.paid-choice.on { border-color: var(--good); background: var(--good-soft); }
+.paid-choice.empty { border-style: dashed; }
+.paid-choice-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.paid-choice-head strong { display: block; font-size: 14px; }
+.paid-choice-head small { display: block; color: var(--text-2); font-size: 12px; margin-top: 2px; line-height: 1.35; }
+.paid-choice-count { min-width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 22px; font-weight: 800; background: var(--good-soft); color: var(--good); flex: none; }
+.paid-choice.empty .paid-choice-count { background: var(--bad-soft); color: var(--bad); }
+.paid-choice.on .paid-choice-count { background: var(--good); color: #fff; }
+label.paid-choice-toggle { display: flex; flex-direction: row; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; cursor: pointer; margin: 0; }
+label.paid-choice-toggle input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--good); flex: none; }
+.paid-choice.empty label.paid-choice-toggle { opacity: .5; cursor: not-allowed; }
+.paid-choice-preview { margin: 0; font-size: 13px; font-weight: 700; }
+.paid-choice-preview small { display: block; font-weight: 500; color: var(--text-2); margin-top: 2px; }
+td .tag + .tag, td .tag { vertical-align: middle; }

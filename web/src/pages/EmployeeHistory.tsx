@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SearchSelect } from '../SearchSelect';
 import { api, type Session } from '../session';
-import { businessDate, businessMonth, formatDate, formatDuration, formatMonth, formatTime, lateNote } from '../dates';
+import { businessDate, businessMonth, formatDate, formatDuration, formatMonth, formatTime, lateNote, periodRange, PERIOD_OPTIONS, type Period } from '../dates';
+import { DatePicker } from '../DatePicker';
 import { Notice, PageHeader, Shell } from '../Shell';
-
-const LABEL: Record<string, string> = { PRESENT: 'Present', LATE: 'Late', HALF_DAY: 'Half day', EARLY_LEAVE: 'Early leave', ABSENT: 'Absent', INCOMPLETE: 'No punch-out', ON_LEAVE: 'On leave', HOLIDAY: 'Holiday', WEEKLY_OFF: 'Weekly off' };
-const TONE: Record<string, string> = { PRESENT: 'tag-good', LATE: 'tag-warn', HALF_DAY: 'tag-warn', EARLY_LEAVE: 'tag-warn', ABSENT: 'tag-bad', INCOMPLETE: 'tag-bad', ON_LEAVE: '', HOLIDAY: 'tag-muted', WEEKLY_OFF: 'tag-muted' };
+import { StatusTag } from '../attendanceStatus';
 
 /** All months from the first one with records up to now, newest first. */
 function monthsFrom(first: string) {
@@ -20,8 +19,29 @@ function monthsFrom(first: string) {
   return out;
 }
 
+/**
+ * Totals for part of a month (today, a week, a day), from the rows the server already worked out.
+ * Late-mark LOP is counted per whole month, so it is left out here.
+ */
+function periodSummary(rows: any[]) {
+  const count = (status: string) => rows.filter(row => row.status === status).length;
+  const halfDayMarks = count('HALF_DAY');
+  const unpaidLeave = rows.filter(row => row.status === 'ON_LEAVE' && row.leavePaid === false).length;
+  const onLeave = count('ON_LEAVE');
+  return {
+    partial: true,
+    present: count('PRESENT') + count('LATE') + count('EARLY_LEAVE') + halfDayMarks / 2,
+    absent: count('ABSENT'), late: count('LATE'), halfDayMarks, onLeave, unpaidLeave, paidLeave: onLeave - unpaidLeave,
+    lopDays: count('ABSENT') + halfDayMarks / 2 + unpaidLeave,
+    totalWorkingMinutes: rows.reduce((sum, row) => sum + Number(row.totalWorkingMinutes ?? 0), 0)
+  };
+}
+
 export default function EmployeeHistory({ session }: { session: Session }) {
+  const [period, setPeriod] = useState<Period>('month');
+  const [pickedDay, setPickedDay] = useState(businessDate());
   const [month, setMonth] = useState(businessMonth());
+  const range = useMemo(() => periodRange(period, pickedDay, month), [period, pickedDay, month]);
   const [data, setData] = useState<any>(null);
   const [firstMonth, setFirstMonth] = useState(businessMonth());
   const [loading, setLoading] = useState(true);
@@ -30,10 +50,19 @@ export default function EmployeeHistory({ session }: { session: Session }) {
 
   useEffect(() => {
     setLoading(true); setError('');
-    void api(`/employee/attendance/month?month=${month}`, {}, session)
-      .then(result => { setData(result); if (result.firstMonth) setFirstMonth(result.firstMonth); })
-      .catch(e => setError(e.message)).finally(() => setLoading(false));
-  }, [month]);
+    let current = true;
+    // A week can span two months: load each month and keep only the days in the period.
+    void Promise.all(range.months.map(item => api(`/employee/attendance/month?month=${item}`, {}, session)))
+      .then(parts => {
+        if (!current) return;
+        const rows = parts.flatMap((part: any) => part.rows ?? []).filter((row: any) => row.date >= range.from && row.date <= range.to).sort((a: any, b: any) => b.date.localeCompare(a.date));
+        setData({ rows, summary: range.wholeMonth && parts.length === 1 ? parts[0].summary : periodSummary(rows) });
+        const first = parts.map((part: any) => part.firstMonth).filter(Boolean).sort()[0];
+        if (first) setFirstMonth(first);
+      })
+      .catch(e => { if (current) setError(e.message); }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [range.from, range.to]);
 
   const months = useMemo(() => monthsFrom(firstMonth), [firstMonth]);
   const today = businessDate();
@@ -41,17 +70,20 @@ export default function EmployeeHistory({ session }: { session: Session }) {
   const rows = useMemo(() => (data?.rows ?? []).filter((row: any) => !filter || (filter === 'WORKED' ? ['PRESENT', 'LATE', 'HALF_DAY', 'EARLY_LEAVE'].includes(row.status) : row.status === filter)), [data, filter]);
   const worked = summary ? summary.present : 0;
 
+  const periodName = period === 'today' ? 'today' : period === 'week' ? 'this week' : period === 'day' ? formatDate(pickedDay) : formatMonth(month);
   return <Shell title="My attendance" session={session}>
-    <PageHeader eyebrow="MY ATTENDANCE" title="Attendance history" subtitle="Every day of the month: worked, absent, leave, holidays and weekly offs." />
+    <PageHeader eyebrow="MY ATTENDANCE" title="Attendance history" subtitle="Your days: worked, absent, leave, holidays and weekly offs." />
     <div className="card">
       <div className="toolbar">
-        <label>Month<SearchSelect label="Month" value={month} onChange={setMonth} options={months.map(item => ({ value: item, label: formatMonth(item) }))} /></label>
+        <label>Period<SearchSelect label="Period" value={period} onChange={value => { setPeriod(value as Period); if (value === 'month') setMonth(businessMonth()); }} options={PERIOD_OPTIONS} /></label>
+        {period === 'day' && <label>Day<DatePicker label="Day" value={pickedDay} min={`${firstMonth}-01`} max={businessDate()} onChange={value => value && setPickedDay(value)} /></label>}
+        {period === 'pick-month' && <label>Month<SearchSelect label="Month" value={month} onChange={setMonth} options={months.map(item => ({ value: item, label: formatMonth(item) }))} /></label>}
         <label>Show<SearchSelect label="Show" value={filter} onChange={setFilter} options={[{ value: '', label: 'All days' }, { value: 'WORKED', label: 'Worked days' }, { value: 'ABSENT', label: 'Absent days' }, { value: 'LATE', label: 'Late days' }, { value: 'HALF_DAY', label: 'Half days' }, { value: 'INCOMPLETE', label: 'Missing punch-out' }, { value: 'ON_LEAVE', label: 'Leave' }, { value: 'HOLIDAY', label: 'Holidays' }]} /></label>
       </div>
       <div className="metric-grid cols-4">
         <div><span>Present</span><strong className={summary?.present ? 'good' : ''}>{summary ? summary.present : '--'}</strong></div>
         <div><span>Absent</span><strong className={summary?.absent ? 'bad' : ''}>{summary ? summary.absent : '--'}</strong></div>
-        <div><span>Late marks</span><strong className={summary?.late ? 'warn-text' : ''}>{summary ? summary.late : '--'}</strong>{lateNote(summary?.lateAdjustment) && <small className="bad">{lateNote(summary.lateAdjustment)}</small>}</div>
+        <div><span>Late marks</span><strong className={summary?.late ? 'warn-text' : ''}>{summary ? summary.late : '--'}</strong>{lateNote(summary?.lateAdjustment) && <small className="bad">{lateNote(summary.lateAdjustment)}</small>}{summary?.partial && summary.late > 0 && <small className="muted">3 in a month = ½ day LOP</small>}</div>
         <div><span>Half days</span><strong className={summary?.halfDayMarks ? 'warn-text' : ''}>{summary ? summary.halfDayMarks ?? 0 : '--'}</strong></div>
         <div><span>Leave</span><strong>{summary ? summary.onLeave : '--'}</strong>{summary?.unpaidLeave > 0 && <small className="muted">{summary.paidLeave} paid · {summary.unpaidLeave} LOP</small>}</div>
         <div><span>LOP days</span><strong className={summary?.lopDays ? 'bad' : ''}>{summary ? summary.lopDays : '--'}</strong></div>
@@ -65,8 +97,8 @@ export default function EmployeeHistory({ session }: { session: Session }) {
           <td data-label="Punch in">{formatTime(row.punchIn?.timestamp)}</td>
           <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}</td>
           <td data-label="Working time">{row.totalWorkingMinutes ? formatDuration(row.totalWorkingMinutes) : '--'}</td>
-          <td data-label="Status" className="cell-badge"><span className={`tag ${TONE[row.status] ?? ''}`}>{row.date === today && row.punchIn && !row.punchOut ? 'Working' : row.status === 'ON_LEAVE' && row.leavePaid === false ? 'Leave (LOP)' : LABEL[row.status] ?? row.status}</span></td>
-        </tr>) : <tr><td colSpan={5}>{filter ? 'No days match this filter.' : `No attendance days for ${formatMonth(month)}.`}</td></tr>}
+          <td data-label="Status" className="cell-badge"><StatusTag row={row} today={today} /></td>
+        </tr>) : <tr><td colSpan={5}>{filter ? 'No days match this filter.' : `No attendance days for ${periodName}.`}</td></tr>}
       </tbody></table></div>
     </div>
   </Shell>;

@@ -4,6 +4,7 @@ import { createPollGate } from '../polling';
 import { businessDate, formatDate, formatDuration, formatTime, greeting } from '../dates';
 import { getBestLocation, gpsStatus, isDesktop, readyFix, startGpsWarmup, subscribeGps, type GpsStatus, type Point } from '../geo';
 import { Notice, Shell } from '../Shell';
+import { StatusTag } from '../attendanceStatus';
 
 type LocationResult = { officeName?: string; distanceMeters: number; allowedRadiusMeters: number; accuracyMeters: number; inside: boolean };
 type Phase = 'idle' | 'locating' | 'submitting';
@@ -21,6 +22,17 @@ export default function EmployeeDashboard({ session }: { session: Session }) {
   const [profile, setProfile] = useState<any>();
   const [today, setToday] = useState<any>(null);
   const [recent, setRecent] = useState<any[]>([]);
+  // Last 7 days with the same status rules as Attendance history (late, half day, absent after 12:00), not the status saved at punch time.
+  const loadRecentDays = async () => {
+    const month = businessDate().slice(0, 7);
+    const rowsOf = (result: any) => (result?.rows ?? []).filter((row: any) => row.status !== 'WEEKLY_OFF');
+    let rows = rowsOf(await api(`/employee/attendance/month?month=${month}`, {}, session));
+    if (rows.length < 7) {
+      const previous = new Date(`${month}-01T00:00:00Z`); previous.setUTCMonth(previous.getUTCMonth() - 1);
+      rows = rows.concat(rowsOf(await api(`/employee/attendance/month?month=${previous.toISOString().slice(0, 7)}`, {}, session).catch(() => null)));
+    }
+    return rows.filter((row: any, index: number) => rows.findIndex((other: any) => other.date === row.date) === index).slice(0, 7);
+  };
   const [loaded, setLoaded] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [message, setMessage] = useState<Message>(null);
@@ -31,8 +43,8 @@ export default function EmployeeDashboard({ session }: { session: Session }) {
   busyRef.current = phase !== 'idle';
 
   const load = async () => {
-    const [me, current, history] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), api('/employee/attendance', {}, session)]);
-    setProfile(me); setToday(current); setRecent((history ?? []).slice(0, 7)); setLoaded(true);
+    const [me, current, history] = await Promise.all([api('/employee/me', {}, session), api('/employee/attendance/today', {}, session), loadRecentDays()]);
+    setProfile(me); setToday(current); setRecent(history); setLoaded(true);
   };
 
   useEffect(() => {
@@ -149,7 +161,7 @@ export default function EmployeeDashboard({ session }: { session: Session }) {
       <div className="card-head"><h2>Last 7 days</h2><a className="link" href="#employee-history">Full history →</a></div>
       {recent.length ? <ul className="day-list">{recent.map(record => <li key={record.date}>
         <div><strong>{formatDate(record.date)}</strong><span className="muted">{formatTime(record.punchIn?.timestamp)} – {formatTime(record.punchOut?.timestamp)}</span></div>
-        <div className="day-list-right"><span className={`tag ${record.punchIn && !record.punchOut && record.date !== businessDate(now) ? 'tag-bad' : ({ PRESENT: 'tag-good', LATE: 'tag-warn', HALF_DAY: 'tag-warn', EARLY_LEAVE: 'tag-warn', ABSENT: 'tag-bad' } as Record<string, string>)[record.status] ?? ''}`}>{record.punchIn && !record.punchOut && record.date !== businessDate(now) ? 'NO PUNCH OUT' : (record.status || '--').replace('_', ' ')}</span><span className="muted">{record.totalWorkingMinutes ? formatDuration(record.totalWorkingMinutes) : ''}</span></div>
+        <div className="day-list-right"><StatusTag row={record} today={businessDate(now)} /><span className="muted">{record.totalWorkingMinutes ? formatDuration(record.totalWorkingMinutes) : ''}</span></div>
       </li>)}</ul> : <p className="muted">{loaded ? 'No attendance recorded yet.' : 'Loading…'}</p>}
     </div>
   </Shell>;
