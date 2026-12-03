@@ -1,7 +1,7 @@
 // AE Global Attendance service worker.
 // Only this site's own static files are cached. API responses (which come from
 // another origin and contain personal data) are never cached or intercepted.
-const CACHE = 'ae-attendance-v5';
+const CACHE = 'ae-attendance-v6';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', event => {

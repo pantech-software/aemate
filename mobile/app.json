@@ -5,6 +5,16 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "backgroundColor": "#0f1623",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0f1623"
+    },
+    "assetBundlePatterns": [
+      "assets/*"
+    ],
     "plugins": [
       [
         "expo-location",
@@ -23,14 +33,29 @@
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO"
       ],
-      "versionCode": 1
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundImage": "./assets/adaptive-icon-background.png",
+        "backgroundColor": "#1f5fd0"
+      },
+      "splash": {
+        "image": "./assets/splash.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#0f1623"
+      }
     },
     "ios": {
       "bundleIdentifier": "com.aeglobal.attendance",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "AE Global Attendance uses your location only when you punch in or out, to confirm you are at the office."
       },
-      "buildNumber": "1"
+      "buildNumber": "1",
+      "splash": {
+        "image": "./assets/splash.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#0f1623"
+      }
     }
   }
 }

@@ -6,7 +6,7 @@
 // location permission handling, the Android back button, an offline screen,
 // and saving/sharing downloaded files (salary slips, CSV exports).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Linking, Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Image, Linking, Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system';
@@ -24,6 +24,8 @@ export default function App() {
   const webView = useRef<WebView>(null);
   const [canGoBack, setCanGoBack] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Until the web app has loaded once, show the same branded screen as the native splash.
+  const [firstLoadDone, setFirstLoadDone] = useState(false);
   const [failed, setFailed] = useState(false);
   const [locationDenied, setLocationDenied] = useState(false);
 
@@ -91,11 +93,14 @@ export default function App() {
       onMessage={event => void onMessage(event)}
       onNavigationStateChange={state => setCanGoBack(state.canGoBack)}
       onLoadStart={() => setLoading(true)}
-      onLoadEnd={() => setLoading(false)}
+      onLoadEnd={() => { setLoading(false); setFirstLoadDone(true); }}
       onError={() => { setFailed(true); setLoading(false); }}
       onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }}
     />
-    {loading && !failed && <View style={styles.loading} pointerEvents="none"><ActivityIndicator size="large" color="#2468db" /></View>}
+    {!firstLoadDone && !failed ? <View style={styles.launch} pointerEvents="none">
+      <Image source={require('./assets/loading-logo.png')} style={styles.launchLogo} resizeMode="contain" accessibilityLabel="AE Global Attendance" />
+      <ActivityIndicator size="small" color="#5b9bff" style={styles.launchSpinner} />
+    </View> : loading && !failed && <View style={styles.loading} pointerEvents="none"><ActivityIndicator size="large" color="#2468db" /></View>}
   </SafeAreaView>;
 }
 
@@ -109,5 +114,8 @@ const styles = StyleSheet.create({
   buttonText: { color: '#fff', fontWeight: '800', fontSize: 16 },
   banner: { backgroundColor: '#fff4dd', paddingVertical: 10, paddingHorizontal: 16 },
   bannerText: { color: '#7a4b00', fontSize: 13, fontWeight: '600' },
-  loading: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }
+  loading: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  launch: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0f1623' },
+  launchLogo: { width: 300, height: 300 },
+  launchSpinner: { marginTop: 8 }
 });
