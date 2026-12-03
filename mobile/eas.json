@@ -4,11 +4,11 @@
     "preview": {
       "distribution": "internal",
       "android": { "buildType": "apk" },
-      "env": { "EXPO_PUBLIC_WEB_URL": "https://YOUR-WEB-APP-DOMAIN" }
+      "env": { "EXPO_PUBLIC_WEB_URL": "https://aemate.vercel.app" }
     },
     "production": {
       "android": { "buildType": "app-bundle" },
-      "env": { "EXPO_PUBLIC_WEB_URL": "https://YOUR-WEB-APP-DOMAIN" }
+      "env": { "EXPO_PUBLIC_WEB_URL": "https://aemate.vercel.app" }
     }
   },
   "submit": { "production": {} }
