@@ -6,7 +6,8 @@
 import { api, type Session } from './session';
 import { isInsideMobileApp } from './download';
 
-export type PushState = 'checking' | 'unsupported' | 'install-first' | 'off' | 'blocked' | 'on' | 'unavailable';
+// not-configured: the server has no push keys (or the mobile app build has no push project) — nothing the employee can do.
+export type PushState = 'checking' | 'unsupported' | 'install-first' | 'off' | 'blocked' | 'on' | 'unavailable' | 'not-configured';
 
 const NATIVE_TOKEN_EVENT = 'ae-native-push-token';
 const STORED_KEY = 'ae-push-key';
@@ -29,7 +30,7 @@ const remember = (key: string) => { try { localStorage.setItem(STORED_KEY, key);
 
 async function registerWeb(session: Session, ask: boolean) {
   const { webPushKey } = await api('/employee/push/config', {}, session);
-  if (!webPushKey) return setState('unavailable');
+  if (!webPushKey) { console.warn('Phone notifications are off on the server: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY are not set.'); return setState('not-configured'); }
   if (Notification.permission === 'denied') return setState('blocked');
   if (Notification.permission !== 'granted') {
     if (!ask) return setState('off');
@@ -61,7 +62,7 @@ function registerNative(session: Session, ask: boolean) {
           await api('/employee/push/devices', { method: 'POST', body: JSON.stringify({ kind: 'expo', token: detail.token }) }, session);
           remember(detail.token);
           setState('on');
-        } else setState(detail.status === 'denied' ? 'blocked' : detail.status === 'unavailable' ? 'unavailable' : 'off');
+        } else setState(detail.status === 'denied' ? 'blocked' : detail.status === 'unavailable' ? 'not-configured' : 'off');
       } catch { setState('unavailable'); }
       resolve();
     };
