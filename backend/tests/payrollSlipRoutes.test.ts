@@ -155,3 +155,33 @@ describe('salary settings by monthly gross', () => {
     expect(result.body.earningsSplit.map((line: any) => line.percent)).toEqual([80, 12, 8]);
   });
 });
+
+describe('publishing and the employee notification', () => {
+  const publishable = (extra: Record<string, unknown> = {}) => {
+    const doc: any = { ...record('APPROVED'), id: PAYROLL_ID, ...extra };
+    doc.save = vi.fn(async () => doc);
+    vi.spyOn(PayrollRecord, 'findById').mockResolvedValue(doc);
+    return doc;
+  };
+
+  it('marks the slip as notified and unseen when it is published', async () => {
+    const doc = publishable({ employeeSeenAt: new Date('2026-12-01') });
+    const devices = vi.spyOn(mongoose.model('PushDevice'), 'find').mockImplementation((() => query([])) as any);
+    const result = await send(`/api/admin/payroll/${PAYROLL_ID}/publish`, {});
+    expect(result.status).toBe(200);
+    expect(doc.status).toBe('PUBLISHED');
+    expect(doc.employeeNotifiedAt).toBeInstanceOf(Date);
+    expect(doc.employeeSeenAt).toBeUndefined();
+    await vi.waitFor(() => expect(devices).toHaveBeenCalledWith({ employeeId: { $in: ['AE0131'] } }));
+    await vi.waitFor(() => expect(audits.map(entry => entry.action)).toContain('SALARY_SLIP_PUSHED'));
+  });
+
+  it('lets an employee clear only their own published slips from the bell', async () => {
+    const update = vi.spyOn(PayrollRecord, 'updateMany').mockResolvedValue({ modifiedCount: 1 } as any);
+    vi.spyOn(User, 'findById').mockImplementation((() => query({ _id: ADMIN_ID, loginId: 'ae0131', role: 'EMPLOYEE', employeeId: 'AE0131', status: 'ACTIVE', tokenVersion: 0 })) as any);
+    const employeeToken = signAccessToken({ sub: ADMIN_ID, loginId: 'ae0131', role: 'EMPLOYEE', employeeId: 'AE0131', tv: 0 } as any);
+    const result = await call(server.url, '/api/employee/payroll/seen', { method: 'PATCH', body: { payrollIds: [PAYROLL_ID] }, token: employeeToken, ip } as any);
+    expect(result.status).toBe(200);
+    expect(update.mock.calls[0][0]).toMatchObject({ employeeId: 'AE0131', status: 'PUBLISHED', _id: { $in: [PAYROLL_ID] } });
+  });
+});

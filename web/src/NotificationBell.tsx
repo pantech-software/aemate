@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type Session } from './session';
-import { formatDateTime } from './dates';
+import { formatDateTime, formatMonth } from './dates';
 import { PushPrompt } from './PushPrompt';
 import { isSheetLayout, useScrollLock } from './scrollLock';
 import { ANNOUNCEMENT_PUSH_EVENT } from './push';
 
-// One shared list of the employee's announcements, so every page's top bar shows the same unread count
-// without fetching again on each navigation.
-type Item = { _id: string; title: string; body: string; publishAt?: string; createdAt?: string; readAt?: string | null };
+// One shared list of the employee's notifications (announcements and published salary slips), so every
+// page's top bar shows the same unread count without fetching again on each navigation.
+type Item = { _id: string; title: string; body: string; publishAt?: string; createdAt?: string; readAt?: string | null; kind?: 'announcement' | 'payslip'; payrollId?: string };
 let items: Item[] | null = null;
 let loadedAt = 0;
 let inFlight: Promise<void> | null = null;
@@ -20,11 +20,42 @@ const REFRESH_MS = 60_000;
 export function refreshAnnouncements(session: Session, force = false) {
   if (!force && items && Date.now() - loadedAt < REFRESH_MS) return Promise.resolve();
   if (inFlight) return inFlight;
-  inFlight = api('/employee/announcements', {}, session)
-    .then((list: Item[]) => { items = list ?? []; loadedAt = Date.now(); emit(); })
+  inFlight = Promise.all([
+    api('/employee/announcements', {}, session),
+    // Salary slips are a bonus here: if they cannot load, announcements still show.
+    api('/employee/payroll', {}, session).catch(() => [])
+  ])
+    .then(([announcements, slips]: [Item[], any[]]) => {
+      items = [...(announcements ?? []).map(item => ({ ...item, kind: 'announcement' as const })), ...slipItems(slips ?? [])]
+        .sort((a, b) => new Date(b.publishAt ?? b.createdAt ?? 0).getTime() - new Date(a.publishAt ?? a.createdAt ?? 0).getTime());
+      loadedAt = Date.now(); emit();
+    })
     .catch(() => undefined)
     .finally(() => { inFlight = null; });
   return inFlight;
+}
+
+/** Published slips the employee was notified about become bell items (older slips, published before notifications existed, are left out). */
+function slipItems(slips: any[]): Item[] {
+  return slips.filter(slip => slip.employeeNotifiedAt).map(slip => ({
+    _id: `payslip-${slip._id}`,
+    payrollId: String(slip._id),
+    kind: 'payslip',
+    title: 'Salary slip ready',
+    body: `Your salary slip for ${formatMonth(slip.period)} is ready to view and download.`,
+    createdAt: slip.publishedAt ?? slip.employeeNotifiedAt,
+    readAt: slip.employeeSeenAt ?? null
+  }));
+}
+
+/** Called by the Salary slips page: everything published so far has now been seen. */
+export function markSalarySlipsSeen(session: Session) {
+  const unseen = (items ?? []).filter(item => item.kind === 'payslip' && !item.readAt);
+  if (unseen.length) {
+    items = items!.map(item => item.kind === 'payslip' ? { ...item, readAt: item.readAt ?? new Date().toISOString() } : item);
+    emit();
+  }
+  return api('/employee/payroll/seen', { method: 'PATCH', body: JSON.stringify({}) }, session).catch(() => undefined);
 }
 
 /** Called by the Announcements page when the employee opens one, so the bell count drops at once. */
@@ -75,28 +106,37 @@ export function NotificationBell({ session }: { session: Session }) {
 
   const openItem = (item: Item) => {
     setOpen(false);
+    if (item.kind === 'payslip') {
+      // The Salary slips page marks every slip as seen when it opens.
+      if (location.hash.replace('#', '') === 'salary-slips') void markSalarySlipsSeen(session);
+      else location.hash = 'salary-slips';
+      return;
+    }
     sessionStorage.setItem(OPEN_KEY, item._id);
     if (location.hash.replace('#', '') === 'employee-announcements') window.dispatchEvent(new Event(OPEN_ANNOUNCEMENT_EVENT));
     else location.hash = 'employee-announcements';
   };
   const markAllRead = async () => {
-    const pending = list.filter(item => !item.readAt);
+    const pending = list.filter(item => !item.readAt && item.kind !== 'payslip');
     pending.forEach(item => markAnnouncementSeen(item._id));
-    await Promise.all(pending.map(item => api(`/employee/announcements/${item._id}/read`, { method: 'PATCH' }, session).catch(() => undefined)));
+    await Promise.all([
+      ...pending.map(item => api(`/employee/announcements/${item._id}/read`, { method: 'PATCH' }, session).catch(() => undefined)),
+      markSalarySlipsSeen(session)
+    ]);
   };
 
   return <div className="bell" ref={root}>
-    <button type="button" className={`icon-button bell-button${unread ? ' has-unread' : ''}`} aria-label={unread ? `Announcements, ${unread} unread` : 'Announcements'} aria-expanded={open} aria-haspopup="dialog" onClick={() => { setOpen(value => !value); if (!open) void refreshAnnouncements(session); }}>
+    <button type="button" className={`icon-button bell-button${unread ? ' has-unread' : ''}`} aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'} aria-expanded={open} aria-haspopup="dialog" onClick={() => { setOpen(value => !value); if (!open) void refreshAnnouncements(session); }}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10a6 6 0 0 1 12 0c0 4.2 1.4 6 2.2 6.8a.5.5 0 0 1-.35.85H4.15a.5.5 0 0 1-.35-.85C4.6 16 6 14.2 6 10Z" /><path d="M10 20.5a2.2 2.2 0 0 0 4 0" /></svg>
       {unread > 0 && <span className="bell-count">{unread > 9 ? '9+' : unread}</span>}
     </button>
-    {open && <div className="bell-panel" role="dialog" aria-label="Announcements">
+    {open && <div className="bell-panel" role="dialog" aria-label="Notifications">
       <div className="bell-head">
         <strong>Notifications</strong>
         {unread > 0 && <button type="button" className="link-button" onClick={() => void markAllRead()}>Mark all as read</button>}
       </div>
       {items === null ? <p className="bell-empty">Loading…</p> : recent.length ? <ul className="bell-list">{recent.map(item => <li key={item._id}>
-        <button type="button" className={item.readAt ? '' : 'unread'} onClick={() => openItem(item)}>
+        <button type="button" className={`${item.readAt ? '' : 'unread'}${item.kind === 'payslip' ? ' bell-payslip' : ''}`} onClick={() => openItem(item)}>
           <span className="bell-dot" aria-hidden="true" />
           <span className="bell-text">
             <strong>{item.title}</strong>
@@ -104,7 +144,7 @@ export function NotificationBell({ session }: { session: Session }) {
             <small>{formatDateTime(item.publishAt ?? item.createdAt)}</small>
           </span>
         </button>
-      </li>)}</ul> : <p className="bell-empty">You're all caught up. New announcements will show here.</p>}
+      </li>)}</ul> : <p className="bell-empty">You're all caught up. New announcements and salary slips will show here.</p>}
       <PushPrompt session={session} compact />
       <a className="bell-all" href="#employee-announcements" onClick={() => setOpen(false)}>View all announcements</a>
     </div>}

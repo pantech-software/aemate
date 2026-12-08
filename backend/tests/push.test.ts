@@ -37,7 +37,7 @@ vi.mock('../src/models.js', () => ({
 const fetchMock = vi.fn(async (_url: string, init: any) => ({ ok: true, json: async () => ({ data: JSON.parse(init.body).map((message: any) => message.to.includes('old') ? { status: 'error', details: { error: 'DeviceNotRegistered' } } : { status: 'ok' }) }) }));
 vi.stubGlobal('fetch', fetchMock);
 
-const { sendDueAnnouncementPushes } = await import('../src/services/push.js');
+const { notifySalarySlipPublished, sendDueAnnouncementPushes } = await import('../src/services/push.js');
 
 describe('announcement phone notifications', () => {
   beforeEach(() => {
@@ -96,5 +96,31 @@ describe('announcement phone notifications', () => {
     fetchMock.mockImplementationOnce(async () => { throw new Error('network down'); });
     await sendDueAnnouncementPushes();
     expect(state.announcements[0].pushStats).toMatchObject({ devices: 4, delivered: 1, failed: 2, removed: 1 });
+  });
+});
+
+describe('salary slip notifications', () => {
+  beforeEach(() => {
+    state.webSent = []; state.deleted = []; state.audit = []; fetchMock.mockClear();
+    state.devices = [
+      { _id: 'd1', employeeId: 'AE1', kind: 'web', key: 'https://push.example/one', subscription: { endpoint: 'https://push.example/one', keys: {} } },
+      { _id: 'd2', employeeId: 'AE2', kind: 'web', key: 'https://push.example/two', subscription: { endpoint: 'https://push.example/two', keys: {} } }
+    ];
+  });
+
+  it('tells only that employee their slip is ready, without showing any amount', async () => {
+    await notifySalarySlipPublished({ _id: 'p1', employeeId: 'AE1', period: '2026-11' }, false);
+    expect(state.webSent).toEqual([{ endpoint: 'https://push.example/one', payload: { title: 'Salary slip ready', body: 'Your salary slip for November 2026 is ready. Tap to view or download it.', url: '/#salary-slips', tag: 'payslip-p1' } }]);
+    expect(state.audit[0]).toMatchObject({ action: 'SALARY_SLIP_PUSHED', target: 'AE1', metadata: { payrollId: 'p1', period: '2026-11', updated: false, delivered: 1 } });
+  });
+
+  it('says the slip was corrected when it is published again', async () => {
+    await notifySalarySlipPublished({ _id: 'p1', employeeId: 'AE1', period: '2026-11' }, true);
+    expect(state.webSent[0].payload.title).toBe('Salary slip updated');
+  });
+
+  it('never throws, so a push problem cannot undo a publish', async () => {
+    state.devices = [{ _id: 'd9', employeeId: 'AE1', kind: 'web', key: 'x', subscription: null }];
+    await expect(notifySalarySlipPublished({ _id: 'p2', employeeId: 'AE1', period: '2026-11' }, false)).resolves.not.toThrow();
   });
 });

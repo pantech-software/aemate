@@ -135,3 +135,32 @@ export function startAnnouncementPushTimer() {
   timer = setInterval(run, 60_000);
   timer.unref();
 }
+
+const slipMonth = (period: string) => {
+  const [year, month] = String(period || '').split('-').map(Number);
+  return year && month ? `${new Date(Date.UTC(year, month - 1, 1)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })} ${year}` : 'this month';
+};
+
+/** The phone/browser notification for a published salary slip. No amounts: it can show on a lock screen. */
+export function salarySlipMessage(record: { _id: unknown; period: string }, updated: boolean): PushMessage {
+  const month = slipMonth(record.period);
+  return updated
+    ? { title: 'Salary slip updated', body: `Your salary slip for ${month} has been corrected. Tap to view the latest version.`, url: '/#salary-slips', tag: `payslip-${record._id}` }
+    : { title: 'Salary slip ready', body: `Your salary slip for ${month} is ready. Tap to view or download it.`, url: '/#salary-slips', tag: `payslip-${record._id}` };
+}
+
+/**
+ * Tells an employee their salary slip has been published. Runs after the
+ * publish has been saved and never fails it: delivery is recorded in the audit
+ * log, and a failure is logged.
+ */
+export async function notifySalarySlipPublished(record: { _id: unknown; employeeId: string; period: string }, updated: boolean) {
+  try {
+    const result = await pushToEmployees([record.employeeId], salarySlipMessage(record, updated));
+    await AuditLog.create({ actor: 'system', actorRole: 'SYSTEM', action: 'SALARY_SLIP_PUSHED', target: record.employeeId, metadata: { payrollId: String(record._id), period: record.period, updated, ...result } });
+    return result;
+  } catch (error) {
+    console.error('[SALARY_SLIP_PUSH_FAILED]', { payrollId: String(record._id), message: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
+}

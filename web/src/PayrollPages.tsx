@@ -4,6 +4,7 @@ import { SearchSelect, employeeOptions } from './SearchSelect';
 import { ApiError, authorizedFetch, downloadFile, type Session, readCached } from './session';
 import { businessMonth, daysInMonth, formatMonth } from './dates';
 import { confirmDialog, Empty, Modal, Notice, PageHeader, Shell } from './Shell';
+import { markSalarySlipsSeen } from './NotificationBell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any };
 
@@ -66,7 +67,11 @@ function EmployeeSlips({ session, api }: { session: Session; api: Props['api'] }
   const [loaded, setLoaded] = useState(() => readCached('/employee/payroll') !== undefined);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
-  useEffect(() => { void api('/employee/payroll', {}, session).then(list => setRows(list ?? [])).catch(e => setError(e.message)).finally(() => setLoaded(true)); }, []);
+  useEffect(() => { void api('/employee/payroll', {}, session).then(list => {
+    setRows(list ?? []);
+    // Opening this page counts as seeing every slip: clear them from the notification bell.
+    if ((list ?? []).some((row: any) => row.employeeNotifiedAt && !row.employeeSeenAt)) void markSalarySlipsSeen(session);
+  }).catch(e => setError(e.message)).finally(() => setLoaded(true)); }, []);
   const get = async (row: any) => { setBusy(row._id); setError(''); try { await download(row, true); } catch (e) { setError(`Download failed: ${(e as Error).message}`); } finally { setBusy(''); } };
 
   return <Shell title="Salary slips" session={session}>
@@ -74,7 +79,7 @@ function EmployeeSlips({ session, api }: { session: Session; api: Props['api'] }
     <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
     <div className="card">
       {!loaded ? <Empty>Loading…</Empty> : rows.length ? <ul className="slip-list">{rows.map(row => <li key={row._id}>
-        <div><strong>{formatMonth(row.period)}</strong><span className="muted">{row.presentDays ?? 0} days present{Number(row.lopDays) ? ` · ${row.lopDays} LOP day${Number(row.lopDays) === 1 ? '' : 's'}` : ''}</span></div>
+        <div><strong>{formatMonth(row.period)}{row.employeeNotifiedAt && !row.employeeSeenAt && <span className="tag tag-good slip-new">New</span>}</strong><span className="muted">{row.presentDays ?? 0} days present{Number(row.lopDays) ? ` · ${row.lopDays} LOP day${Number(row.lopDays) === 1 ? '' : 's'}` : ''}</span></div>
         <div className="slip-amount"><span className="muted">Net pay</span><strong>{money(row.currency, row.netSalary)}</strong></div>
         <button className="small" disabled={busy === row._id} onClick={() => void get(row)}>{busy === row._id ? 'Downloading…' : 'Download PDF'}</button>
       </li>)}</ul> : <Empty>No salary slips yet. They appear here once the office publishes payroll.</Empty>}

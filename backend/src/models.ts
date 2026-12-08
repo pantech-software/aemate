@@ -91,7 +91,9 @@ export const PayrollRecord = mongoose.model('PayrollRecord', new Schema({
   pf: payrollComponent, professionalTax: payrollComponent, tds: payrollComponent, otherDeductions: payrollComponent, totalDeductions: payrollComponent, netSalary: payrollComponent,
   status: { type: String, enum: ['DRAFT', 'GENERATED', 'APPROVED', 'PUBLISHED'], default: 'GENERATED' }, reviewRequired: { type: Boolean, default: false }, reviewReason: String,
   totalCalendarDays: Number, weeklyOffDays: Number, workingDays: Number, presentDays: Number, absentDays: Number, halfDays: Number, lateMarks: Number, compensatedLateMinutes: Number, uncompensatedLateMinutes: Number, paidLeaveDays: Number, unpaidLeaveDays: Number, holidayDays: Number, incompleteAttendanceDays: Number, lopDays: Number, dailySalary: payrollComponent, lopDeduction: payrollComponent,
-  attendanceSnapshot: Schema.Types.Mixed, payableDays: Number, salarySlipReference: String, generatedAt: Date, approvedAt: Date, publishedAt: Date, approvedBy: String, publishedBy: String
+  attendanceSnapshot: Schema.Types.Mixed, payableDays: Number, salarySlipReference: String, generatedAt: Date, approvedAt: Date, publishedAt: Date, approvedBy: String, publishedBy: String,
+  // Employee notification: when the employee was first told about this slip, and when they last saw it in the app.
+  employeeNotifiedAt: Date, employeeSeenAt: Date
 }, base).index({ employeeId: 1, period: 1 }, { unique: true }).index({ period: 1, status: 1 }));
 
 // A phone or browser that receives notifications for an employee. `key` is the web push endpoint or the Expo push token.

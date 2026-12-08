@@ -1058,3 +1058,4 @@ a.button:hover { border-color: var(--brand); }
 .pr-lines .pr-subline { padding-left: 12px; font-size: 13px; }
 .pr-lines .pr-subline dt { color: var(--text-3); }
 .pr-lines .pr-subline dd { font-weight: 500; color: var(--text-2); }
+.slip-new { margin-left: 8px; vertical-align: middle; font-size: 11px; }
