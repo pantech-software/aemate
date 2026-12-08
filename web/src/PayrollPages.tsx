@@ -108,6 +108,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
   const [preview, setPreview] = useState<any>(null);
   const [previewing, setPreviewing] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [incompleteAcknowledged, setIncompleteAcknowledged] = useState(false);
   const [manual, setManual] = useState({ gross: '', pf: '', professionalTax: '', tds: '', otherDeductions: '', lopDays: '', lopReason: '' });
 
   const load = async () => {
@@ -123,7 +124,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
     void load().catch(e => { setError(e.message); setLoaded(true); }); }, [period]);
 
   const pick = async (id: string) => {
-    setEmployeeId(id); setPreview(null); setError(''); if (id) setNextUp(null);
+    setEmployeeId(id); setPreview(null); setError(''); setIncompleteAcknowledged(false); if (id) setNextUp(null);
     if (!id) return;
     // A fresh payroll starts with every amount at zero; nothing is carried over from salary settings.
     setManual({ gross: '0', pf: '0', professionalTax: '0', tds: '0', otherDeductions: '0', lopDays: '', lopReason: '' });
@@ -144,9 +145,10 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
     if (!(num(manual.gross) > 0)) return setError('Enter the monthly gross salary.');
     const lopProblem = lopDaysProblem(manual.lopDays, days);
     if (lopProblem) return setError(lopProblem);
+    if (incompleteDays > 0 && !incompleteAcknowledged) return setError('Confirm the days without a punch-out before generating.');
     setGenerating(true);
     try {
-      const result = await api('/admin/payroll/generate-manual', { method: 'POST', body: JSON.stringify({ period, employeeId, monthlyGrossSalary: num(manual.gross), lopDays: num(manual.lopDays), ...(lopChanged && manual.lopReason.trim() ? { lopReason: manual.lopReason.trim() } : {}), pf: num(manual.pf), professionalTax: num(manual.professionalTax), tds: num(manual.tds), otherDeductions: num(manual.otherDeductions) }) }, session);
+      const result = await api('/admin/payroll/generate-manual', { method: 'POST', body: JSON.stringify({ period, employeeId, monthlyGrossSalary: num(manual.gross), lopDays: num(manual.lopDays), ...(lopChanged && manual.lopReason.trim() ? { lopReason: manual.lopReason.trim() } : {}), ...(incompleteDays > 0 ? { acknowledgeIncompleteAttendance: incompleteAcknowledged } : {}), pf: num(manual.pf), professionalTax: num(manual.professionalTax), tds: num(manual.tds), otherDeductions: num(manual.otherDeductions) }) }, session);
       setMessage(`Payroll generated for ${result.employeeSnapshot?.name || employeeId}. View it below, then approve and publish.`);
       setNextUp(pending.find(person => person.employeeId !== employeeId) ?? null);
       setEmployeeId(''); setPreview(null); await load();
@@ -183,7 +185,10 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
   const lopChanged = preview && manual.lopDays !== '' && lop !== calculatedLop;
   // Mirrors the server: with LOP overridden, each LOP day removed counts as a day present.
   const attendancePresent = num(preview?.attendance?.presentDays ?? preview?.attendance?.present);
-  const slipPresent = lopChanged ? Math.min(Math.max(0, num(preview?.attendance?.totalWorkingDays) - num(preview?.attendance?.paidLeaveDays)), Math.max(0, attendancePresent + calculatedLop - lop)) : attendancePresent;
+  // Days punched in without a punch-out are paid, so the slip counts them as present (unless moved into LOP).
+  const incompleteDays = num(preview?.attendance?.incompleteAttendanceDays);
+  const presentWithIncomplete = attendancePresent + incompleteDays;
+  const slipPresent = lopChanged ? Math.min(Math.max(0, num(preview?.attendance?.totalWorkingDays) - num(preview?.attendance?.paidLeaveDays)), Math.max(0, presentWithIncomplete + calculatedLop - lop)) : presentWithIncomplete;
   const lopDeduction = (num(manual.gross) / days) * lop;
   const net = num(manual.gross) - lopDeduction - num(manual.pf) - num(manual.professionalTax) - num(manual.tds) - num(manual.otherDeductions);
   const totals = rows.reduce((sum, row) => ({ gross: sum.gross + num(row.grossEarnings), net: sum.net + num(row.netSalary) }), { gross: 0, net: 0 });
@@ -235,14 +240,24 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
           <section className="pr-section">
             <header><h3>Attendance</h3><span className="muted">{formatMonth(period)} · {days} days</span></header>
             <div className="metric-grid">
-              <div><span>Present</span><strong>{attendancePresent}</strong>{lopChanged ? <small>Slip shows {slipPresent}</small> : null}</div>
+              <div><span>Present</span><strong>{attendancePresent}</strong>{slipPresent !== attendancePresent ? <small>Slip shows {slipPresent}</small> : null}</div>
               <div><span>Working days</span><strong>{preview.attendance.totalWorkingDays ?? 0}</strong></div>
               <div><span>Paid leave</span><strong>{preview.attendance.paidLeaveDays ?? 0}</strong></div>
               <div><span>Late marks</span><strong>{preview.attendance.lateMarks ?? 0}</strong>{preview.attendance.lateAdjustment ? <small className="bad">{preview.attendance.lateAdjustment === 1 ? '= 1 day LOP' : '= ½ day LOP'}</small> : null}</div>
               <div><span>Half days</span><strong>{preview.attendance.halfDayMarks ?? 0}</strong></div>
               <div><span>LOP days</span><strong className={calculatedLop ? 'bad' : ''}>{calculatedLop}</strong>{lopChanged ? <small>Using {lop}</small> : null}</div>
             </div>
-            {preview.requiresAttendanceReview && <Notice kind="warning">{preview.attendance.incompleteAttendanceDays} day(s) have a punch-in without a punch-out. Correct them in Attendance before generating.</Notice>}
+            {incompleteDays > 0 && <div className="pr-incomplete" role="group" aria-label="Days without a punch-out">
+              <Notice kind="warning" title={`${incompleteDays} day${incompleteDays === 1 ? '' : 's'} not punched out`}>
+                The employee punched in but did not punch out on {incompleteDays === 1 ? 'this day' : 'these days'}. They are paid and counted as present on the slip. If the employee did not work {incompleteDays === 1 ? 'it' : 'them'}, add {incompleteDays === 1 ? 'it' : 'them'} to LOP; to fix the record itself, correct it in Attendance.
+              </Notice>
+              <div className="pr-incomplete-actions">
+                {lop >= calculatedLop + incompleteDays
+                  ? <button type="button" className="small" onClick={() => setManual({ ...manual, lopDays: String(Math.max(0, lop - incompleteDays)) })}>Undo: remove from LOP</button>
+                  : <button type="button" className="small" onClick={() => setManual({ ...manual, lopDays: String(lop + incompleteDays) })}>Add {incompleteDays} day{incompleteDays === 1 ? '' : 's'} to LOP</button>}
+                <label className="pr-check"><input type="checkbox" checked={incompleteAcknowledged} onChange={event => setIncompleteAcknowledged(event.target.checked)} /> I have checked {incompleteDays === 1 ? 'this day' : 'these days'}. Generate the slip anyway.</label>
+              </div>
+            </div>}
             {Number(preview.attendance.notEmployedDays) > 0 && <Notice kind="info">{preview.attendance.notEmployedDays} day(s) fall before the joining date or after the leaving date and are not paid.</Notice>}
           </section>
 
@@ -287,7 +302,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
           <div className="pr-net"><span>Net pay</span><strong className={net < 0 ? 'bad' : ''}>{rupees(net)}</strong></div>
           {net < 0 && <p className="bad pr-note">Deductions are more than the gross salary.</p>}
           {done.has(employeeId) && <p className="hint pr-note">A slip already exists for this month. Generating again replaces it (only while it still needs approval).</p>}
-          <button className="primary block" type="submit" disabled={generating || preview.requiresAttendanceReview || net < 0}>{generating ? 'Generating…' : done.has(employeeId) ? 'Regenerate payroll' : 'Generate payroll'}</button>
+          <button className="primary block" type="submit" disabled={generating || (incompleteDays > 0 && !incompleteAcknowledged) || net < 0}>{generating ? 'Generating…' : done.has(employeeId) ? 'Regenerate payroll' : 'Generate payroll'}</button>
           <button type="button" className="ghost block" onClick={() => { setEmployeeId(''); setPreview(null); }}>Cancel</button>
         </aside>
       </form>}

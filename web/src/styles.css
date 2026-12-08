@@ -1059,3 +1059,8 @@ a.button:hover { border-color: var(--brand); }
 .pr-lines .pr-subline dt { color: var(--text-3); }
 .pr-lines .pr-subline dd { font-weight: 500; color: var(--text-2); }
 .slip-new { margin-left: 8px; vertical-align: middle; font-size: 11px; }
+.pr-incomplete { display: grid; gap: 10px; }
+.pr-incomplete .notice, .pr-incomplete > div:first-child { margin: 0; }
+.pr-incomplete-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.pr-check { display: inline-flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; cursor: pointer; }
+.pr-check input { width: 18px; height: 18px; min-height: 0; margin: 1px 0 0; flex: none; accent-color: var(--brand-solid); }
