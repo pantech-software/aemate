@@ -278,8 +278,12 @@ export function earningLines(record: any): Line[] {
   const stored = Array.isArray(snap.earningsBreakup) && snap.earningsBreakup.length ? snap.earningsBreakup : undefined;
   const manualGross = snap.monthlyGrossSalary !== undefined && snap.monthlyGrossSalary !== null;
   if (stored || manualGross) {
-    const breakup = stored ?? splitGross(num(record.grossEarnings));
-    return breakup.map((line: any) => ({ label: `${line.label} (${formatPercent(line.percent)})`, amount: num(line.amount) }));
+    // The percentage split covers the monthly salary; an extra allowance is listed on its own line.
+    const extra = num(snap.extraAllowance);
+    const breakup = stored ?? splitGross(num(snap.monthlyGrossSalary ?? num(record.grossEarnings) - extra));
+    const lines: Line[] = breakup.map((line: any) => ({ label: `${line.label} (${formatPercent(line.percent)})`, amount: num(line.amount) }));
+    if (extra > 0) lines.push({ label: String(snap.extraAllowanceLabel || 'Extra Allowance'), amount: extra });
+    return lines;
   }
   const pick = (field: string) => num(snap[field] ?? record[field]);
   const lines: Line[] = [

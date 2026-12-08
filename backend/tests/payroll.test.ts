@@ -47,3 +47,16 @@ describe('present days after a LOP override', () => {
     expect(presentDaysAfterLop({ ...base, lopDays: 30 })).toBe(0);
   });
 });
+
+describe('extra allowance', () => {
+  it('is added to gross and paid in full: LOP is worked out on the monthly salary only', () => {
+    const result = calculatePayroll({ basicSalary: 0, hra: 0, otherAllowances: 0, bonus: 0, overtime: 0, otherEarnings: 0, pf: 199, professionalTax: 0, tds: 0, otherDeductions: 0, monthlyGrossSalary: 14000, extraAllowance: 2000, totalCalendarDays: 30, manualLopDays: 1 });
+    expect(result).toMatchObject({ grossEarnings: 16000, extraAllowance: 2000, dailySalary: 466.67, lopDeduction: 466.67, netSalary: 15334.33 });
+  });
+
+  it('changes nothing when there is none', () => {
+    const result = calculatePayroll({ basicSalary: 0, hra: 0, otherAllowances: 0, bonus: 0, overtime: 0, otherEarnings: 0, pf: 0, professionalTax: 0, tds: 0, otherDeductions: 0, monthlyGrossSalary: 14000, totalCalendarDays: 30, manualLopDays: 0 });
+    expect(result.grossEarnings).toBe(14000);
+    expect(result).not.toHaveProperty('extraAllowance');
+  });
+});

@@ -56,6 +56,18 @@ describe('salary slip content', () => {
     ]);
   });
 
+  it('lists an extra allowance on its own line, after the split of the monthly salary', () => {
+    const withExtra = { ...record, grossEarnings: 16000, salarySnapshot: { monthlyGrossSalary: 14000, extraAllowance: 2000, extraAllowanceLabel: 'Performance incentive' } };
+    expect(earningLines(withExtra)).toEqual([
+      { label: 'Basic Salary (80%)', amount: 11200 },
+      { label: 'HRA (12%)', amount: 1680 },
+      { label: 'Allowance (8%)', amount: 1120 },
+      { label: 'Performance incentive', amount: 2000 }
+    ]);
+    const pdf = salarySlipPdf(withExtra).toString('latin1');
+    expect(pdf).toContain('(Performance incentive)');
+  });
+
   it('still lists the components of older payroll generated from a salary structure', () => {
     const structured = { ...record, grossEarnings: 20000, salarySnapshot: { basicSalary: 12000, hra: 5000, otherAllowances: 3000 } };
     expect(earningLines(structured)).toEqual([

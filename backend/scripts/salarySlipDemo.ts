@@ -49,6 +49,18 @@ const samples: Record<string, { title: string; record: any }> = {
 };
 
 mkdirSync(outDir, { recursive: true });
+samples['extra-allowance'] = {
+  title: 'Monthly gross + extra allowance',
+  record: {
+    employeeId: 'AE0134', period: '2026-11', currency: 'INR', salarySlipReference: 'SLIP-202611-AE0134', publishedAt: now,
+    employeeSnapshot: { name: 'Pratishtha Ojha', designation: 'University Relations Executive', department: 'Operation' },
+    salarySnapshot: { monthlyGrossSalary: 14000, extraAllowance: 2500, extraAllowanceLabel: 'Performance incentive', earningsBreakup: [
+      { field: 'basicSalary', label: 'Basic Salary', percent: 80, amount: 11200 }, { field: 'hra', label: 'HRA', percent: 12, amount: 1680 }, { field: 'otherAllowances', label: 'Allowance', percent: 8, amount: 1120 }] },
+    grossEarnings: 16500, otherEarnings: 2500, pf: 199, professionalTax: 200, tds: 0, otherDeductions: 0, totalDeductions: 399,
+    totalCalendarDays: 30, weeklyOffDays: 5, holidayDays: 0, workingDays: 25, presentDays: 24, paidLeaveDays: 0, unpaidLeaveDays: 0,
+    lopDays: 1, dailySalary: 466.67, lopDeduction: 466.67, netSalary: 15634.33
+  }
+};
 samples['draft-preview'] = { title: 'Draft preview (not yet approved)', record: { ...samples['manual-gross'].record, approvedAt: undefined, draft: true } };
 for (const [file, sample] of Object.entries(samples)) writeFileSync(join(outDir, `${file}.pdf`), salarySlipPdf(sample.record, { now, draft: Boolean(sample.record.draft) }));
 

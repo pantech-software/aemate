@@ -43,7 +43,8 @@ beforeEach(() => {
   vi.spyOn(User, 'findById').mockImplementation((() => query({ _id: ADMIN_ID, loginId: 'admin', role: 'ADMIN', status: 'ACTIVE', tokenVersion: 0 })) as any);
   vi.spyOn(AuditLog, 'create').mockImplementation((async (entry: any) => { audits.push(entry); return entry; }) as any);
   vi.spyOn(Employee, 'findOne').mockImplementation((() => query({ employeeId: 'AE0101', name: 'Manjeet Sharma', status: 'ACTIVE' })) as any);
-  vi.spyOn(EmployeeSalaryStructure, 'findOne').mockImplementation((() => query({ employeeId: 'AE0101', currency: 'INR' })) as any);
+  // No salary settings exist: payroll must not need them.
+  vi.spyOn(EmployeeSalaryStructure, 'findOne').mockImplementation((() => query(null)) as any);
   for (const name of ['Attendance', 'Leave', 'Holiday', 'Office']) vi.spyOn(mongoose.model(name), 'find').mockImplementation((() => query([])) as any);
   vi.spyOn(PayrollRecord, 'findOne').mockImplementation((() => query(null)) as any);
 });
@@ -71,5 +72,26 @@ describe('generating payroll with days missing a punch-out', () => {
     const result = await generate({ acknowledgeIncompleteAttendance: true, lopDays: 25 });
     expect(result.status).toBe(201);
     expect(create.mock.calls[0][0]).toMatchObject({ presentDays: 0, lopDays: 25, lopDeduction: 25000 });
+  });
+});
+
+describe('generating payroll without salary settings, with an extra allowance', () => {
+  beforeEach(() => { summary.current = { ...summary.current, presentDays: 24, absent: 1, incompleteAttendanceDays: 0, lopDays: 1 }; });
+
+  it('stores everything the slip needs on the payroll record itself', async () => {
+    const create = vi.spyOn(PayrollRecord, 'create').mockImplementation((async (doc: any) => ({ ...doc, id: 'p1' })) as any);
+    const result = await generate({ monthlyGrossSalary: 14000, lopDays: 1, pf: 199, professionalTax: 200, extraAllowance: 2000, extraAllowanceLabel: 'Performance incentive' });
+    expect(result.status).toBe(201);
+    const doc = create.mock.calls[0][0] as any;
+    expect(doc).toMatchObject({ currency: 'INR', grossEarnings: 16000, otherEarnings: 2000, basicSalary: 11200, allowances: 2800, dailySalary: 466.67, lopDeduction: 466.67, totalDeductions: 399, netSalary: 15134.33 });
+    expect(doc.salarySnapshot).toMatchObject({ monthlyGrossSalary: 14000, extraAllowance: 2000, extraAllowanceLabel: 'Performance incentive', pf: 199, professionalTax: 200, tds: 0, otherDeductions: 0 });
+    expect(doc.salarySnapshot).not.toHaveProperty('hra');
+    expect(audits.find(entry => entry.action === 'PAYROLL_GENERATED_MANUAL').metadata.extraAllowance).toEqual({ amount: 2000, label: 'Performance incentive' });
+  });
+
+  it('labels an extra allowance "Extra Allowance" when no description is given', async () => {
+    const create = vi.spyOn(PayrollRecord, 'create').mockImplementation((async (doc: any) => ({ ...doc, id: 'p1' })) as any);
+    await generate({ monthlyGrossSalary: 14000, lopDays: 1, extraAllowance: 500 });
+    expect((create.mock.calls[0][0] as any).salarySnapshot.extraAllowanceLabel).toBe('Extra Allowance');
   });
 });

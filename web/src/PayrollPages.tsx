@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { DatePicker, MonthPicker } from './DatePicker';
+import { MonthPicker } from './DatePicker';
 import { SearchSelect, employeeOptions } from './SearchSelect';
 import { ApiError, authorizedFetch, downloadFile, type Session, readCached } from './session';
 import { businessMonth, daysInMonth, formatMonth } from './dates';
@@ -8,7 +8,6 @@ import { markSalarySlipsSeen } from './NotificationBell';
 
 type Props = { session: Session; onLogout: () => void; onNavigate: (page: any) => void; api: (path: string, init?: RequestInit, session?: Session) => Promise<any>; Shell?: any };
 
-const EARNINGS = [['basicSalary', 'Basic salary'], ['hra', 'HRA'], ['otherAllowances', 'Other allowances'], ['bonus', 'Bonus'], ['overtime', 'Overtime'], ['otherEarnings', 'Other earnings']] as const;
 const DEDUCTIONS = [['pf', 'PF'], ['professionalTax', 'Professional tax'], ['tds', 'TDS']] as const;
 const STATUS_TAG: Record<string, string> = { GENERATED: 'tag-warn', APPROVED: '', PUBLISHED: 'tag-good' };
 const STATUS_LABEL: Record<string, string> = { GENERATED: 'Needs approval', APPROVED: 'Approved', PUBLISHED: 'Published' };
@@ -101,7 +100,6 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
   const [viewing, setViewing] = useState<any>(null);
   const [nextUp, setNextUp] = useState<any>(null);
   const [split, setSplit] = useState<SplitLine[]>([]);
-  const [showStructure, setShowStructure] = useState(false);
 
   // Generate panel
   const [employeeId, setEmployeeId] = useState('');
@@ -109,7 +107,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
   const [previewing, setPreviewing] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [incompleteAcknowledged, setIncompleteAcknowledged] = useState(false);
-  const [manual, setManual] = useState({ gross: '', pf: '', professionalTax: '', tds: '', otherDeductions: '', lopDays: '', lopReason: '' });
+  const [manual, setManual] = useState({ gross: '', extra: '0', extraLabel: '', pf: '', professionalTax: '', tds: '', otherDeductions: '', lopDays: '', lopReason: '' });
 
   const load = async () => {
     if (!/^\d{4}-\d{2}$/.test(period)) return;
@@ -127,7 +125,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
     setEmployeeId(id); setPreview(null); setError(''); setIncompleteAcknowledged(false); if (id) setNextUp(null);
     if (!id) return;
     // A fresh payroll starts with every amount at zero; nothing is carried over from salary settings.
-    setManual({ gross: '0', pf: '0', professionalTax: '0', tds: '0', otherDeductions: '0', lopDays: '', lopReason: '' });
+    setManual({ gross: '0', extra: '0', extraLabel: '', pf: '0', professionalTax: '0', tds: '0', otherDeductions: '0', lopDays: '', lopReason: '' });
     setPreviewing(true);
     try {
       const loaded = await api(`/admin/payroll/preview?period=${period}&employeeId=${encodeURIComponent(id)}`, {}, session);
@@ -135,7 +133,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
       // LOP starts at the value calculated from attendance; the admin can correct it before generating.
       setManual(current => ({ ...current, lopDays: String(num(loaded?.attendance?.lopDays)), lopReason: '' }));
     }
-    catch (e) { setError(/salary configuration/i.test((e as Error).message) ? 'This employee has no salary settings yet. Use “Salary settings” (top right) to add their salary first.' : (e as Error).message); }
+    catch (e) { setError((e as Error).message); }
     finally { setPreviewing(false); }
   };
 
@@ -148,7 +146,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
     if (incompleteDays > 0 && !incompleteAcknowledged) return setError('Confirm the days without a punch-out before generating.');
     setGenerating(true);
     try {
-      const result = await api('/admin/payroll/generate-manual', { method: 'POST', body: JSON.stringify({ period, employeeId, monthlyGrossSalary: num(manual.gross), lopDays: num(manual.lopDays), ...(lopChanged && manual.lopReason.trim() ? { lopReason: manual.lopReason.trim() } : {}), ...(incompleteDays > 0 ? { acknowledgeIncompleteAttendance: incompleteAcknowledged } : {}), pf: num(manual.pf), professionalTax: num(manual.professionalTax), tds: num(manual.tds), otherDeductions: num(manual.otherDeductions) }) }, session);
+      const result = await api('/admin/payroll/generate-manual', { method: 'POST', body: JSON.stringify({ period, employeeId, monthlyGrossSalary: num(manual.gross), ...(num(manual.extra) > 0 ? { extraAllowance: num(manual.extra), ...(manual.extraLabel.trim() ? { extraAllowanceLabel: manual.extraLabel.trim() } : {}) } : {}), lopDays: num(manual.lopDays), ...(lopChanged && manual.lopReason.trim() ? { lopReason: manual.lopReason.trim() } : {}), ...(incompleteDays > 0 ? { acknowledgeIncompleteAttendance: incompleteAcknowledged } : {}), pf: num(manual.pf), professionalTax: num(manual.professionalTax), tds: num(manual.tds), otherDeductions: num(manual.otherDeductions) }) }, session);
       setMessage(`Payroll generated for ${result.employeeSnapshot?.name || employeeId}. View it below, then approve and publish.`);
       setNextUp(pending.find(person => person.employeeId !== employeeId) ?? null);
       setEmployeeId(''); setPreview(null); await load();
@@ -190,7 +188,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
   const presentWithIncomplete = attendancePresent + incompleteDays;
   const slipPresent = lopChanged ? Math.min(Math.max(0, num(preview?.attendance?.totalWorkingDays) - num(preview?.attendance?.paidLeaveDays)), Math.max(0, presentWithIncomplete + calculatedLop - lop)) : presentWithIncomplete;
   const lopDeduction = (num(manual.gross) / days) * lop;
-  const net = num(manual.gross) - lopDeduction - num(manual.pf) - num(manual.professionalTax) - num(manual.tds) - num(manual.otherDeductions);
+  const net = num(manual.gross) + num(manual.extra) - lopDeduction - num(manual.pf) - num(manual.professionalTax) - num(manual.tds) - num(manual.otherDeductions);
   const totals = rows.reduce((sum, row) => ({ gross: sum.gross + num(row.grossEarnings), net: sum.net + num(row.netSalary) }), { gross: 0, net: 0 });
   const done = new Set(rows.map(row => row.employeeId));
   const pending = employees.filter(person => person.status === 'ACTIVE' && !done.has(person.employeeId)).sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -200,7 +198,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
   const dailyRate = num(manual.gross) / days;
 
   return <Shell title="Payroll" session={session}>
-    <PageHeader eyebrow="ADMINISTRATION" title="Payroll" subtitle="Generate each employee's salary from their attendance, then approve and publish the slips." actions={<button onClick={() => setShowStructure(true)}>Salary settings</button>} />
+    <PageHeader eyebrow="ADMINISTRATION" title="Payroll" subtitle="Generate each employee's salary from their attendance, then approve and publish the slips." />
     <Notice kind="success" onClose={() => { setMessage(''); setNextUp(null); }} actions={nextUp ? <button className="small primary" onClick={() => { const id = nextUp.employeeId; setMessage(''); setNextUp(null); void pick(id); }}>Next: {nextUp.name}</button> : undefined}>{message}</Notice>
     <Notice kind="error" onClose={() => setError('')}>{error}</Notice>
 
@@ -268,6 +266,15 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
           </section>
 
           <section className="pr-section">
+            <header><h3>Extra allowance</h3><span className="muted">Optional · one-off payment this month</span></header>
+            <div className="form-grid">
+              <label>Description<input type="text" maxLength={60} placeholder="e.g. Performance incentive" value={manual.extraLabel} onChange={event => setManual({ ...manual, extraLabel: event.target.value })} /></label>
+              <label>Amount<MoneyInput value={manual.extra} onChange={value => setManual({ ...manual, extra: value })} /></label>
+            </div>
+            <p className="hint">Added to gross earnings and shown as its own line on the slip. Paid in full: LOP does not reduce it.</p>
+          </section>
+
+          <section className="pr-section">
             <header><h3>Loss of pay</h3><span className="muted">{rupees(dailyRate)} per day (gross ÷ {days})</span></header>
             <div className="pr-lop">
               <label>LOP days<input type="number" min={0} max={days} step="0.5" inputMode="decimal" value={manual.lopDays} onChange={event => setManual({ ...manual, lopDays: event.target.value })} required />
@@ -295,6 +302,7 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
           <dl className="pr-lines">
             <div><dt>Gross salary</dt><dd>{rupees(num(manual.gross))}</dd></div>
             {splitAmounts(num(manual.gross), preview.earningsSplit ?? split).map(line => <div key={line.field} className="pr-subline"><dt>{line.label} · {line.percent}%</dt><dd>{rupees(line.amount)}</dd></div>)}
+            {num(manual.extra) > 0 && <div><dt>{manual.extraLabel.trim() || 'Extra allowance'}</dt><dd>+ {rupees(num(manual.extra))}</dd></div>}
             <div><dt>Loss of pay · {lop} d</dt><dd className="minus">− {rupees(lopDeduction)}</dd></div>
             {DEDUCTIONS.map(([field, label]) => <div key={field}><dt>{label}</dt><dd className="minus">− {rupees(num((manual as any)[field]))}</dd></div>)}
             <div><dt>Other deductions</dt><dd className="minus">− {rupees(num(manual.otherDeductions))}</dd></div>
@@ -334,7 +342,6 @@ function AdminPayroll({ session, api }: { session: Session; api: Props['api'] })
       onEdit={() => { setEditing(viewing); setViewing(null); }}
       onTransition={async action => { const updated = await transition(viewing, action); if (updated) setViewing(updated); }} />}
     {editing && <EditSlip row={editing} session={session} api={api} onClose={() => setEditing(null)} onSaved={async text => { setEditing(null); setMessage(text); await load(); }} />}
-    {showStructure && <SalaryStructure split={split} employees={employees} session={session} api={api} onClose={() => setShowStructure(false)} onSaved={text => { setShowStructure(false); setMessage(text); }} />}
   </Shell>;
 }
 
@@ -393,8 +400,10 @@ function EditSlip({ row, session, api, onClose, onSaved }: { row: any; session: 
     monthlyGrossSalary: String(num(manualGross ? row.salarySnapshot.monthlyGrossSalary : row.grossEarnings)),
     ...Object.fromEntries(DEDUCTIONS.map(([field]) => [field, String(num(row[field] ?? row.salarySnapshot?.[field]))])),
     otherDeductions: String(num(row.otherDeductions)),
-    lopDays: String(num(row.lopDays))
+    lopDays: String(num(row.lopDays)),
+    extraAllowance: String(num(row.salarySnapshot?.extraAllowance))
   }));
+  const [extraLabel, setExtraLabel] = useState<string>(row.salarySnapshot?.extraAllowance ? String(row.salarySnapshot?.extraAllowanceLabel ?? '') : '');
   const [lopReason, setLopReason] = useState('');
   const calculatedLop = row.attendanceSnapshot?.calculatedLopDays;
   const lopChanged = num(values.lopDays) !== num(row.lopDays);
@@ -409,6 +418,7 @@ function EditSlip({ row, session, api, onClose, onSaved }: { row: any; session: 
     try {
       const body: Record<string, unknown> = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, num(value)]));
       if (lopChanged && lopReason.trim()) body.lopReason = lopReason.trim();
+      if (num(values.extraAllowance) > 0 && extraLabel.trim()) body.extraAllowanceLabel = extraLabel.trim();
       await api(`/admin/payroll/${row._id}`, { method: 'PATCH', body: JSON.stringify(body) }, session);
       await onSaved(row.status === 'GENERATED' ? 'Salary slip updated.' : 'Salary slip updated and moved back to “Needs approval”. Approve and publish it again.');
     } catch (e) { setError((e as Error).message); setSaving(false); }
@@ -418,6 +428,8 @@ function EditSlip({ row, session, api, onClose, onSaved }: { row: any; session: 
     {row.status !== 'GENERATED' && <Notice kind="warning">Saving moves this slip back to “Needs approval”.</Notice>}
     <form className="form-grid" onSubmit={save}>
       <label className="span-all">Monthly gross salary<input type="number" min={0} step="0.01" inputMode="decimal" value={values.monthlyGrossSalary} onChange={event => setValues({ ...values, monthlyGrossSalary: event.target.value })} required /></label>
+      <label>Extra allowance <small className="muted">(paid in full)</small><input type="number" min={0} step="0.01" inputMode="decimal" value={values.extraAllowance} onChange={event => setValues({ ...values, extraAllowance: event.target.value })} /></label>
+      <label>Extra allowance description<input type="text" maxLength={60} placeholder="e.g. Performance incentive" value={extraLabel} onChange={event => setExtraLabel(event.target.value)} disabled={!(num(values.extraAllowance) > 0)} /></label>
       {DEDUCTIONS.map(([field, label]) => <label key={field}>{label}<input type="number" min={0} step="0.01" inputMode="decimal" value={values[field]} onChange={event => setValues({ ...values, [field]: event.target.value })} /></label>)}
       <label>Other deductions<input type="number" min={0} step="0.01" inputMode="decimal" value={values.otherDeductions} onChange={event => setValues({ ...values, otherDeductions: event.target.value })} /></label>
       <label>LOP days<input type="number" min={0} step="0.5" inputMode="decimal" value={values.lopDays} onChange={event => setValues({ ...values, lopDays: event.target.value })} required />
@@ -425,47 +437,6 @@ function EditSlip({ row, session, api, onClose, onSaved }: { row: any; session: 
       </label>
       {lopChanged && <label className="span-all">Reason for changing LOP <small className="muted">(optional, kept in the audit log)</small><input type="text" maxLength={300} value={lopReason} onChange={event => setLopReason(event.target.value)} /></label>}
       <div className="form-actions span-all"><button type="button" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
-    </form>
-  </Modal>;
-}
-
-function SalaryStructure({ employees, split, session, api, onClose, onSaved }: { employees: any[]; split: SplitLine[]; session: Session; api: Props['api']; onClose: () => void; onSaved: (message: string) => void }) {
-  const [employeeId, setEmployeeId] = useState('');
-  const [effectiveFrom, setEffectiveFrom] = useState(`${businessMonth()}-01`);
-  const [gross, setGross] = useState('');
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(DEDUCTIONS.map(([field]) => [field, ''])));
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const choose = async (id: string) => {
-    setEmployeeId(id);
-    if (!id) return;
-    try {
-      const latest = (await api(`/admin/payroll/salary-structures?employeeId=${encodeURIComponent(id)}`, {}, session))?.[0];
-      const total = latest ? EARNINGS.reduce((sum, [field]) => sum + num(latest[field]), 0) : 0;
-      setGross(total ? String(Math.round(total * 100) / 100) : '');
-      setValues(Object.fromEntries(DEDUCTIONS.map(([field]) => [field, latest ? String(num(latest[field])) : ''])));
-    } catch { /* start empty */ }
-  };
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault(); setError('');
-    if (!employeeId) return setError('Choose an employee.');
-    if (!(num(gross) > 0)) return setError('Enter the monthly gross salary.');
-    setSaving(true);
-    try {
-      await api('/admin/payroll/salary-structures', { method: 'POST', body: JSON.stringify({ employeeId, effectiveFrom, currency: 'INR', monthlyGrossSalary: num(gross), ...Object.fromEntries(Object.entries(values).map(([key, value]) => [key, num(value)])) }) }, session);
-      onSaved('Salary settings saved. They will be pre-filled when you generate payroll.');
-    } catch (e) { setError((e as Error).message); setSaving(false); }
-  };
-  return <Modal eyebrow="PAYROLL" title="Salary settings" onClose={onClose} wide>
-    <Notice kind="error">{error}</Notice>
-    <form className="form-grid" onSubmit={save}>
-      <label>Employee<SearchSelect label="Employee" value={employeeId} onChange={value => void choose(value)} placeholder="Choose an employee" searchPlaceholder="Search name or ID" options={employeeOptions(employees)} required /></label>
-      <label>Effective from<DatePicker label="Effective from" value={effectiveFrom} onChange={setEffectiveFrom} required /></label>
-      <label className="span-all">Monthly gross salary<MoneyInput value={gross} onChange={setGross} required /></label>
-      <div className="span-all"><SplitPreview gross={num(gross)} split={split} />{split.length > 0 && <p className="hint">The gross is split automatically as {split.map(line => `${line.label} ${line.percent}%`).join(', ')}.</p>}</div>
-      {DEDUCTIONS.map(([field, label]) => <label key={field}>{label}<MoneyInput value={values[field]} onChange={value => setValues({ ...values, [field]: value })} /></label>)}
-      <p className="hint span-all">Saving creates a new version from the effective date; payroll already generated is not changed.</p>
-      <div className="form-actions span-all"><button type="button" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button></div>
     </form>
   </Modal>;
 }

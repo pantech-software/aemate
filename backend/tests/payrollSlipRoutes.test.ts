@@ -92,7 +92,7 @@ describe('unpublishing payroll', () => {
 describe('correcting LOP days', () => {
   const editable = (extra: Record<string, unknown> = {}) => {
     const doc: any = {
-      ...record('APPROVED', { totalCalendarDays: 30, workingDays: 25, presentDays: 19.5, paidLeaveDays: 0, lopDays: 5.5, otherDeductions: 0, salarySnapshot: { monthlyGrossSalary: 14000, pf: 0, professionalTax: 199, tds: 0, otherDeductions: 234 } }),
+      ...record('APPROVED', { totalCalendarDays: 30, workingDays: 25, presentDays: 19.5, paidLeaveDays: 0, lopDays: 5.5, pf: 0, professionalTax: 199, tds: 0, otherDeductions: 234, salarySnapshot: { monthlyGrossSalary: 14000, pf: 500, professionalTax: 999, tds: 0, otherDeductions: 0, hra: 10000 } }),
       id: PAYROLL_ID, ...extra
     };
     doc.save = vi.fn(async () => doc);
@@ -183,5 +183,30 @@ describe('publishing and the employee notification', () => {
     const result = await call(server.url, '/api/employee/payroll/seen', { method: 'PATCH', body: { payrollIds: [PAYROLL_ID] }, token: employeeToken, ip } as any);
     expect(result.status).toBe(200);
     expect(update.mock.calls[0][0]).toMatchObject({ employeeId: 'AE0131', status: 'PUBLISHED', _id: { $in: [PAYROLL_ID] } });
+  });
+});
+
+describe('editing a slip entered as a monthly gross', () => {
+  const editable = () => {
+    const doc: any = { ...record('GENERATED', { totalCalendarDays: 30, workingDays: 25, presentDays: 24, paidLeaveDays: 0, lopDays: 1, pf: 199, professionalTax: 200, tds: 0, otherDeductions: 0, salarySnapshot: { monthlyGrossSalary: 14000, pf: 999, professionalTax: 999 } }), id: PAYROLL_ID };
+    doc.save = vi.fn(async () => doc);
+    vi.spyOn(PayrollRecord, 'findById').mockResolvedValue(doc);
+    return doc;
+  };
+
+  it('keeps the deductions on the slip, not stale values from salary settings', async () => {
+    const doc = editable();
+    expect((await send(`/api/admin/payroll/${PAYROLL_ID}`, { lopDays: 0 }, 'PATCH')).status).toBe(200);
+    expect(doc.totalDeductions).toBe(399);
+    expect(doc.netSalary).toBe(13601);
+  });
+
+  it('adds, relabels and removes an extra allowance', async () => {
+    const doc = editable();
+    await send(`/api/admin/payroll/${PAYROLL_ID}`, { extraAllowance: 3000, extraAllowanceLabel: 'Festival bonus' }, 'PATCH');
+    expect(doc).toMatchObject({ grossEarnings: 17000, otherEarnings: 3000, dailySalary: 466.67, netSalary: 17000 - 399 - 466.67 });
+    expect(doc.salarySnapshot).toMatchObject({ extraAllowance: 3000, extraAllowanceLabel: 'Festival bonus' });
+    await send(`/api/admin/payroll/${PAYROLL_ID}`, { extraAllowance: 0 }, 'PATCH');
+    expect(doc).toMatchObject({ grossEarnings: 14000, otherEarnings: 0 });
   });
 });

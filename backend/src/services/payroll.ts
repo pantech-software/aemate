@@ -3,6 +3,8 @@ export type SalaryValues = {
   pf: number; professionalTax: number; tds: number; otherDeductions: number;
   totalCalendarDays?: number; lopDays?: number;
   monthlyGrossSalary?: number; manualLopDays?: number;
+  /** One-off extra payment for the month: added to gross earnings, paid in full (LOP does not reduce it). */
+  extraAllowance?: number;
 };
 
 export const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -15,16 +17,20 @@ export function calculatePayroll(raw: SalaryValues) {
   const bonus = roundMoney(input.bonus);
   const otherEarnings = roundMoney(input.otherEarnings);
   const configuredGross = roundMoney(basicSalary + allowances + bonus + otherEarnings);
-  const grossEarnings = input.monthlyGrossSalary !== undefined ? roundMoney(Math.max(0, input.monthlyGrossSalary)) : configuredGross;
+  const baseGross = input.monthlyGrossSalary !== undefined ? roundMoney(Math.max(0, input.monthlyGrossSalary)) : configuredGross;
+  const extraAllowance = roundMoney(Math.max(0, num(raw.extraAllowance)));
+  const grossEarnings = roundMoney(baseGross + extraAllowance);
+  const extra = extraAllowance ? { extraAllowance } : {};
   const pf = roundMoney(input.pf); const professionalTax = roundMoney(input.professionalTax); const tds = roundMoney(input.tds); const otherDeductions = roundMoney(input.otherDeductions);
   const totalDeductions = roundMoney(pf + professionalTax + tds + otherDeductions);
   const hasAttendance = input.totalCalendarDays !== undefined || input.lopDays !== undefined;
-  if (!hasAttendance) return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, netSalary: roundMoney(grossEarnings - totalDeductions) };
+  if (!hasAttendance) return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, ...extra, pf, professionalTax, tds, otherDeductions, totalDeductions, netSalary: roundMoney(grossEarnings - totalDeductions) };
   const totalCalendarDays = Math.max(1, Math.trunc(input.totalCalendarDays || 0));
   const lopDays = roundMoney(Math.max(0, input.manualLopDays ?? input.lopDays ?? 0));
-  const dailySalary = roundMoney(grossEarnings / totalCalendarDays);
+  // The day rate comes from the monthly salary only: an extra allowance is not pro-rated.
+  const dailySalary = roundMoney(baseGross / totalCalendarDays);
   const lopDeduction = roundMoney(dailySalary * lopDays);
-  return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, pf, professionalTax, tds, otherDeductions, totalDeductions, totalCalendarDays, lopDays, dailySalary, lopDeduction, netSalary: roundMoney(grossEarnings - totalDeductions - lopDeduction) };
+  return { basicSalary, allowances, bonus, otherEarnings, grossEarnings, ...extra, pf, professionalTax, tds, otherDeductions, totalDeductions, totalCalendarDays, lopDays, dailySalary, lopDeduction, netSalary: roundMoney(grossEarnings - totalDeductions - lopDeduction) };
 }
 
 /**
