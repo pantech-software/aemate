@@ -16,6 +16,7 @@ export const ADMIN_NAV: NavItem[] = [
   { page: 'dashboard', label: 'Dashboard' },
   { page: 'attendance', label: 'Attendance' },
   { page: 'employees', label: 'Employees' },
+  { page: 'offer-letters', label: 'Offer letters' },
   { page: 'leaves', label: 'Leave' },
   { page: 'eod-reports', label: 'EOD reports' },
   { page: 'payroll', label: 'Payroll' },
@@ -31,6 +32,7 @@ export const EMPLOYEE_NAV: NavItem[] = [
   { page: 'eod-reports', label: 'EOD reports' },
   { page: 'employee-leaves', label: 'My leave' },
   { page: 'salary-slips', label: 'Salary slips' },
+  { page: 'offer-letters', label: 'Offer letter' },
   { page: 'employee-holidays', label: 'Holidays' },
   { page: 'employee-announcements', label: 'Announcements' },
   { page: 'change-password', label: 'Change password' }

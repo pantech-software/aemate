@@ -5,9 +5,9 @@ import { PushPrompt } from './PushPrompt';
 import { isSheetLayout, useScrollLock } from './scrollLock';
 import { ANNOUNCEMENT_PUSH_EVENT } from './push';
 
-// One shared list of the employee's notifications (announcements and published salary slips), so every
+// One shared list of the employee's notifications (announcements, published salary slips and offer letters), so every
 // page's top bar shows the same unread count without fetching again on each navigation.
-type Item = { _id: string; title: string; body: string; publishAt?: string; createdAt?: string; readAt?: string | null; kind?: 'announcement' | 'payslip'; payrollId?: string };
+type Item = { _id: string; title: string; body: string; publishAt?: string; createdAt?: string; readAt?: string | null; kind?: 'announcement' | 'payslip' | 'offer-letter'; payrollId?: string };
 let items: Item[] | null = null;
 let loadedAt = 0;
 let inFlight: Promise<void> | null = null;
@@ -22,11 +22,12 @@ export function refreshAnnouncements(session: Session, force = false) {
   if (inFlight) return inFlight;
   inFlight = Promise.all([
     api('/employee/announcements', {}, session),
-    // Salary slips are a bonus here: if they cannot load, announcements still show.
-    api('/employee/payroll', {}, session).catch(() => [])
+    // Salary slips and offer letters are a bonus here: if they cannot load, announcements still show.
+    api('/employee/payroll', {}, session).catch(() => []),
+    api('/employee/offer-letters', {}, session).catch(() => [])
   ])
-    .then(([announcements, slips]: [Item[], any[]]) => {
-      items = [...(announcements ?? []).map(item => ({ ...item, kind: 'announcement' as const })), ...slipItems(slips ?? [])]
+    .then(([announcements, slips, letters]: [Item[], any[], any[]]) => {
+      items = [...(announcements ?? []).map(item => ({ ...item, kind: 'announcement' as const })), ...slipItems(slips ?? []), ...offerLetterItems(letters ?? [])]
         .sort((a, b) => new Date(b.publishAt ?? b.createdAt ?? 0).getTime() - new Date(a.publishAt ?? a.createdAt ?? 0).getTime());
       loadedAt = Date.now(); emit();
     })
@@ -46,6 +47,27 @@ function slipItems(slips: any[]): Item[] {
     createdAt: slip.publishedAt ?? slip.employeeNotifiedAt,
     readAt: slip.employeeSeenAt ?? null
   }));
+}
+
+/** Offer letters shared with the employee become bell items. */
+function offerLetterItems(letters: any[]): Item[] {
+  return letters.map(letter => ({
+    _id: `offer-letter-${letter._id}`,
+    kind: 'offer-letter',
+    title: 'Offer letter received',
+    body: `${letter.title || 'Your offer letter'} has been shared with you. Tap to view or download it.`,
+    createdAt: letter.employeeNotifiedAt ?? letter.createdAt,
+    readAt: letter.employeeSeenAt ?? null
+  }));
+}
+
+/** Called by the Offer letter page: every letter shared so far has now been seen. */
+export function markOfferLettersSeen(session: Session) {
+  if ((items ?? []).some(item => item.kind === 'offer-letter' && !item.readAt)) {
+    items = items!.map(item => item.kind === 'offer-letter' ? { ...item, readAt: item.readAt ?? new Date().toISOString() } : item);
+    emit();
+  }
+  return api('/employee/offer-letters/seen', { method: 'PATCH', body: JSON.stringify({}) }, session).catch(() => undefined);
 }
 
 /** Called by the Salary slips page: everything published so far has now been seen. */
@@ -112,16 +134,23 @@ export function NotificationBell({ session }: { session: Session }) {
       else location.hash = 'salary-slips';
       return;
     }
+    if (item.kind === 'offer-letter') {
+      // The Offer letter page marks every letter as seen when it opens.
+      if (location.hash.replace('#', '') === 'offer-letters') void markOfferLettersSeen(session);
+      else location.hash = 'offer-letters';
+      return;
+    }
     sessionStorage.setItem(OPEN_KEY, item._id);
     if (location.hash.replace('#', '') === 'employee-announcements') window.dispatchEvent(new Event(OPEN_ANNOUNCEMENT_EVENT));
     else location.hash = 'employee-announcements';
   };
   const markAllRead = async () => {
-    const pending = list.filter(item => !item.readAt && item.kind !== 'payslip');
+    const pending = list.filter(item => !item.readAt && item.kind === 'announcement');
     pending.forEach(item => markAnnouncementSeen(item._id));
     await Promise.all([
       ...pending.map(item => api(`/employee/announcements/${item._id}/read`, { method: 'PATCH' }, session).catch(() => undefined)),
-      markSalarySlipsSeen(session)
+      markSalarySlipsSeen(session),
+      markOfferLettersSeen(session)
     ]);
   };
 
@@ -136,7 +165,7 @@ export function NotificationBell({ session }: { session: Session }) {
         {unread > 0 && <button type="button" className="link-button" onClick={() => void markAllRead()}>Mark all as read</button>}
       </div>
       {items === null ? <p className="bell-empty">Loading…</p> : recent.length ? <ul className="bell-list">{recent.map(item => <li key={item._id}>
-        <button type="button" className={`${item.readAt ? '' : 'unread'}${item.kind === 'payslip' ? ' bell-payslip' : ''}`} onClick={() => openItem(item)}>
+        <button type="button" className={`${item.readAt ? '' : 'unread'}${item.kind === 'payslip' ? ' bell-payslip' : ''}${item.kind === 'offer-letter' ? ' bell-offer-letter' : ''}`} onClick={() => openItem(item)}>
           <span className="bell-dot" aria-hidden="true" />
           <span className="bell-text">
             <strong>{item.title}</strong>
@@ -144,7 +173,7 @@ export function NotificationBell({ session }: { session: Session }) {
             <small>{formatDateTime(item.publishAt ?? item.createdAt)}</small>
           </span>
         </button>
-      </li>)}</ul> : <p className="bell-empty">You're all caught up. New announcements and salary slips will show here.</p>}
+      </li>)}</ul> : <p className="bell-empty">You're all caught up. New announcements, salary slips and offer letters will show here.</p>}
       <PushPrompt session={session} compact />
       <a className="bell-all" href="#employee-announcements" onClick={() => setOpen(false)}>View all announcements</a>
     </div>}

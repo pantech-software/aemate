@@ -62,3 +62,12 @@ When an announcement goes live (published now, or at its scheduled time) every t
 
 - **Installed web app / browser** (Android, desktop, and iPhone when the app is added to the Home Screen, iOS 16.4+): set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` on the API. Generate the pair once with `npx web-push generate-vapid-keys` and keep it: a new pair makes every phone turn notifications on again.
 - **Mobile app (Expo)**: run `eas init` in `mobile/` once (adds the project id), add Android push credentials with `eas credentials` (Firebase FCM v1 key), and build again with `eas build`. iOS push keys are created by EAS during the build.
+
+## Offer letters
+
+Admins upload an employee's offer letter from **Offer letters** (PDF only, up to 5 MB; the server checks the file really is a PDF). The employee is notified straight away: a phone notification (same setup as announcements above) and an item in the in-app bell. They view or download it from **Offer letter**. An employee only ever sees their own letters.
+
+- The admin list shows, per letter, whether the employee has seen it and when they first downloaded it, and whether the phone notification reached a device.
+- Uploads, views, downloads and deletions are in the audit log (with the file's SHA-256, so a deleted letter can still be identified).
+- Files are stored in MongoDB, not on the API server's disk (Render's disk is wiped on every deploy). Nothing extra to configure; include them in your database backups as usual.
+- Letters move with the employee when their Employee ID is changed, and an ID whose (removed) employee still has offer letters cannot be given to a new person.

@@ -26,6 +26,7 @@ function page<T extends React.ComponentType<any>>(load: () => Promise<{ default:
 }
 const named = <M, K extends keyof M>(load: () => Promise<M>, name: K) => () => load().then(module => ({ default: module[name] as M[K] & React.ComponentType<any> }));
 const holidayPages = () => import('./HolidayAnnouncementPages');
+const offerLetterPages = () => import('./OfferLetterPages');
 const ChangePasswordPage = page(() => import('./pages/ChangePassword'));
 const EmployeeDashboard = page(() => import('./pages/EmployeeDashboard'));
 const EmployeeHistory = page(() => import('./pages/EmployeeHistory'));
@@ -42,11 +43,13 @@ const AdminAnnouncementPage = page(named(holidayPages, 'AdminAnnouncementPage'))
 const AdminHolidayPage = page(named(holidayPages, 'AdminHolidayPage'));
 const EmployeeAnnouncementPage = page(named(holidayPages, 'EmployeeAnnouncementPage'));
 const EmployeeHolidayPage = page(named(holidayPages, 'EmployeeHolidayPage'));
+const AdminOfferLetterPage = page(named(offerLetterPages, 'AdminOfferLetterPage'));
+const EmployeeOfferLetterPage = page(named(offerLetterPages, 'EmployeeOfferLetterPage'));
 // The first screen's file starts downloading straight away, alongside this one.
 const startedSignedIn = getSession();
 if (startedSignedIn) void (startedSignedIn.role === 'EMPLOYEE' ? EmployeeDashboard : AdminDashboard).preload().catch(() => undefined);
-const ADMIN_PAGES = [AdminDashboard, AdminAttendance, AdminLeave, AdminEmployees, EodReportsPage, PayrollPage, AdminHolidayPage, AdminReports, AdminOffice, ChangePasswordPage];
-const EMPLOYEE_PAGES = [EmployeeDashboard, EmployeeHistory, EmployeeLeavePage, EodReportsPage, PayrollPage, EmployeeHolidayPage, ChangePasswordPage];
+const ADMIN_PAGES = [AdminDashboard, AdminAttendance, AdminLeave, AdminEmployees, AdminOfferLetterPage, EodReportsPage, PayrollPage, AdminHolidayPage, AdminReports, AdminOffice, ChangePasswordPage];
+const EMPLOYEE_PAGES = [EmployeeDashboard, EmployeeHistory, EmployeeLeavePage, EodReportsPage, PayrollPage, EmployeeOfferLetterPage, EmployeeHolidayPage, ChangePasswordPage];
 
 /**
  * Once the first screen is up and the browser is idle: fetch the person's other pages and the data they open
@@ -57,7 +60,7 @@ function warmUp(session: Session) {
     const employee = session.role === 'EMPLOYEE';
     for (const item of employee ? EMPLOYEE_PAGES : ADMIN_PAGES) void item.preload().catch(() => undefined);
     prefetch(employee
-      ? ['/employee/leaves', `/employee/leaves/balance?month=${businessDate().slice(0, 7)}`, '/employee/leaves/balance', '/employee/eod-reports?page=1&limit=20', '/employee/holidays', '/employee/payroll']
+      ? ['/employee/leaves', `/employee/leaves/balance?month=${businessDate().slice(0, 7)}`, '/employee/leaves/balance', '/employee/eod-reports?page=1&limit=20', '/employee/holidays', '/employee/payroll', '/employee/offer-letters']
       : ['/admin/employees', '/admin/leaves?page=1&limit=20&status=PENDING', `/admin/leaves/balances?month=${businessMonth()}`, '/admin/eod-reports?page=1&limit=20', '/admin/holidays', '/admin/announcements'], session);
   };
   const idle = (window as any).requestIdleCallback as ((callback: () => void, options?: { timeout: number }) => number) | undefined;
@@ -147,6 +150,7 @@ function AdminWorkspace({ session }: { session: Session }) {
     case 'dashboard': return <AdminDashboard session={session} />;
     case 'attendance': return <AdminAttendance session={session} />;
     case 'employees': return <AdminEmployees session={session} />;
+    case 'offer-letters': return <AdminOfferLetterPage session={session} />;
     case 'leaves': return <AdminLeave session={session} />;
     case 'eod-reports': return <EodReportsPage {...legacy} />;
     case 'payroll': return <PayrollPage {...legacy} />;
@@ -168,6 +172,7 @@ function EmployeeWorkspace({ session }: { session: Session }) {
     case 'eod-reports': return <EodReportsPage {...legacy} employee />;
     case 'employee-leaves': return <EmployeeLeavePage session={session} />;
     case 'salary-slips': return <PayrollPage {...legacy} employee />;
+    case 'offer-letters': return <EmployeeOfferLetterPage session={session} />;
     case 'employee-holidays': return <EmployeeHolidayPage {...legacy} />;
     case 'employee-announcements': return <EmployeeAnnouncementPage {...legacy} />;
     case 'change-password': return <ChangePasswordPage session={session} />;

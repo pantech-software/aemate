@@ -106,6 +106,26 @@ export const PushDevice = mongoose.model('PushDevice', new Schema({
   userAgent: String
 }, base));
 
+// An offer letter (PDF) an admin shared with an employee. The file is kept in the database (the API host's disk is
+// not permanent) and is never loaded unless asked for: `data` is excluded from every query by default.
+export const OfferLetter = mongoose.model('OfferLetter', new Schema({
+  employeeId: { type: String, required: true },
+  // Name at upload time, so the list still makes sense if the employee is later removed.
+  employeeName: { type: String, required: true },
+  title: { type: String, required: true, trim: true, maxlength: 120 },
+  fileName: { type: String, required: true, maxlength: 160 },
+  contentType: { type: String, required: true, enum: ['application/pdf'] },
+  size: { type: Number, required: true, min: 1 },
+  sha256: { type: String, required: true },
+  data: { type: Buffer, required: true, select: false },
+  uploadedBy: { type: String, required: true },
+  // Employee notification: when they were told, when they first saw it in the app, and when they first downloaded it.
+  employeeNotifiedAt: Date,
+  employeeSeenAt: Date,
+  employeeDownloadedAt: Date,
+  pushStats: { devices: Number, delivered: Number, failed: Number, removed: Number }
+}, base).index({ employeeId: 1, createdAt: -1 }).index({ createdAt: -1 }));
+
 // An admin's correction to an employee's paid leave balance (e.g. days built up before this system), added in `month`
 // and carried forward like earned days. Negative values remove days.
 export const PaidLeaveAdjustment = mongoose.model('PaidLeaveAdjustment', new Schema({

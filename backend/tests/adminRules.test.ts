@@ -16,6 +16,7 @@ const Leave = mongoose.model('Leave');
 const EodReport = mongoose.model('EodReport');
 const PayrollRecord = mongoose.model('PayrollRecord');
 const EmployeeSalaryStructure = mongoose.model('EmployeeSalaryStructure');
+const OfferLetter = mongoose.model('OfferLetter');
 const AuditLog = mongoose.model('AuditLog');
 
 const ADMIN_ID = '65a000000000000000000001';
@@ -35,7 +36,7 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 const noRecords = () => {
-  for (const model of [Employee, User, Attendance, Leave, EodReport, PayrollRecord, EmployeeSalaryStructure]) vi.spyOn(model, 'exists').mockResolvedValue(null as any);
+  for (const model of [Employee, User, Attendance, Leave, EodReport, PayrollRecord, EmployeeSalaryStructure, OfferLetter]) vi.spyOn(model, 'exists').mockResolvedValue(null as any);
 };
 
 describe('employee IDs are never reused with someone else’s history', () => {
@@ -46,6 +47,15 @@ describe('employee IDs are never reused with someone else’s history', () => {
     const result = await send('/api/admin/employees', { employeeId: 'AE0100', name: 'New Person' });
     expect(result.status).toBe(409);
     expect(result.body.error).toMatch(/removed employee/);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to create an employee whose ID still has a removed employee’s offer letter', async () => {
+    noRecords();
+    vi.spyOn(OfferLetter, 'exists').mockResolvedValue({ _id: 'x' } as any);
+    const create = vi.spyOn(Employee, 'create');
+    const result = await send('/api/admin/employees', { employeeId: 'AE0102', name: 'New Person' });
+    expect(result.status).toBe(409);
     expect(create).not.toHaveBeenCalled();
   });
 

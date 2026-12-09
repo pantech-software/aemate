@@ -6,7 +6,7 @@
 // An announcement is pushed once, when it becomes visible (published now, or its scheduled time arrives).
 import webpush from 'web-push';
 import { env } from '../config/env.js';
-import { Announcement, AuditLog, Employee, PushDevice } from '../models.js';
+import { Announcement, AuditLog, Employee, OfferLetter, PushDevice } from '../models.js';
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 // Announcements that went live longer ago than this are not pushed (e.g. old ones when push is first switched on).
@@ -161,6 +161,29 @@ export async function notifySalarySlipPublished(record: { _id: unknown; employee
     return result;
   } catch (error) {
     console.error('[SALARY_SLIP_PUSH_FAILED]', { payrollId: String(record._id), message: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
+}
+
+/** The phone/browser notification for a shared offer letter. Says nothing about the offer itself: it can show on a lock screen. */
+export function offerLetterMessage(letter: { _id: unknown; title: string }): PushMessage {
+  return { title: 'Offer letter received', body: `${letter.title} has been shared with you. Tap to view or download it.`, url: '/#offer-letters', tag: `offer-letter-${letter._id}` };
+}
+
+/**
+ * Tells an employee an offer letter has been shared with them. Runs after the upload has been saved and never
+ * fails it: the delivery result is stored on the letter and in the audit log, and a failure is logged.
+ */
+export async function notifyOfferLetterShared(letter: { _id: unknown; employeeId: string; title: string }) {
+  try {
+    const result = await pushToEmployees([letter.employeeId], offerLetterMessage(letter));
+    await Promise.all([
+      OfferLetter.updateOne({ _id: letter._id }, { $set: { pushStats: result } }),
+      AuditLog.create({ actor: 'system', actorRole: 'SYSTEM', action: 'OFFER_LETTER_PUSHED', target: letter.employeeId, metadata: { offerLetterId: String(letter._id), ...result } })
+    ]);
+    return result;
+  } catch (error) {
+    console.error('[OFFER_LETTER_PUSH_FAILED]', { offerLetterId: String(letter._id), message: error instanceof Error ? error.message : String(error) });
     return undefined;
   }
 }

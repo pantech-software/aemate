@@ -2,7 +2,8 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { employeeCreateSchema, employeeIdSchema, loginSchema, employeeLoginSchema, changePasswordSchema, coordinatesSchema, officeSchema, leaveSchema, employeeLeaveRequestSchema, holidaySchema, holidayPatchSchema, announcementCreateSchema, announcementPatchSchema, eodReportSchema } from './shared.js';
-import { Announcement, Attendance, AttendanceEvent, AuditLog, Employee, EmployeeSalaryStructure, Holiday, Leave, LocationEvent, Notification, Office, PaidLeaveAdjustment, PayrollRecord, PushDevice, User, EodReport } from './models.js';
+import { Announcement, Attendance, AttendanceEvent, AuditLog, Employee, EmployeeSalaryStructure, Holiday, Leave, LocationEvent, Notification, OfferLetter, Office, PaidLeaveAdjustment, PayrollRecord, PushDevice, User, EodReport } from './models.js';
+import offerLetterRoutes from './offerLetters.js';
 import { notifySalarySlipPublished, pushReach, sendDueAnnouncementPushes, webPushPublicKey } from './services/push.js';
 import { audit, auditInBackground, requireAdmin, requireAuth, requireEmployee, requireSuperAdmin } from './middleware.js';
 import { rememberedEmployee } from './employeeCache.js';
@@ -382,7 +383,7 @@ router.patch('/super-admin/attendance/:employeeId/:date', requireAuth, requireSu
   await audit(req, 'ATTENDANCE_MANUALLY_CORRECTED', `${employeeId}:${originalDate}`, { before, after, affectedPayroll: affectedPayroll.map(payroll => ({ period: payroll.period, previousStatus: payroll.status, nextStatus: 'GENERATED' })) });
   res.json({ attendance: record.toObject(), payrollReviewRequired: affectedPayroll.map(payroll => payroll.period), reopenedPayrollPeriods });
 } catch (e) { next(e); } });
-router.post('/admin/employees', requireAuth, requireAdmin, async (req, res, next) => { try { const input: any = parse(employeeCreateSchema, req.body); if (!input.joiningDate) input.joiningDate = new Date(`${businessDate()}T00:00:00Z`); const [existingEmployee, existingUser, ...history] = await Promise.all([Employee.exists({ employeeId: input.employeeId }), User.exists({ loginId: input.employeeId }), Attendance.exists({ employeeId: input.employeeId }), Leave.exists({ employeeId: input.employeeId }), EodReport.exists({ employeeId: input.employeeId }), PayrollRecord.exists({ employeeId: input.employeeId }), EmployeeSalaryStructure.exists({ employeeId: input.employeeId })]); if (existingEmployee || existingUser) return res.status(409).json({ error: 'That employee ID is already in use.' }); if (history.some(Boolean)) return res.status(409).json({ error: 'That employee ID belonged to a removed employee and still has their attendance or payroll history. Choose a new ID.' }); const employee = await Employee.create(input); try { await User.create({ loginId: input.employeeId, employeeId: input.employeeId, passwordHash: await hashPassword(input.employeeId), role: 'EMPLOYEE', mustChangePassword: false, passwordVersion: 2 }); } catch (error) { await Employee.deleteOne({ _id: employee._id }); throw error; } await audit(req, 'EMPLOYEE_CREATED', input.employeeId); res.status(201).json({ employee, initialPassword: input.employeeId }); } catch (e) { next(e); } });
+router.post('/admin/employees', requireAuth, requireAdmin, async (req, res, next) => { try { const input: any = parse(employeeCreateSchema, req.body); if (!input.joiningDate) input.joiningDate = new Date(`${businessDate()}T00:00:00Z`); const [existingEmployee, existingUser, ...history] = await Promise.all([Employee.exists({ employeeId: input.employeeId }), User.exists({ loginId: input.employeeId }), Attendance.exists({ employeeId: input.employeeId }), Leave.exists({ employeeId: input.employeeId }), EodReport.exists({ employeeId: input.employeeId }), PayrollRecord.exists({ employeeId: input.employeeId }), EmployeeSalaryStructure.exists({ employeeId: input.employeeId }), OfferLetter.exists({ employeeId: input.employeeId })]); if (existingEmployee || existingUser) return res.status(409).json({ error: 'That employee ID is already in use.' }); if (history.some(Boolean)) return res.status(409).json({ error: 'That employee ID belonged to a removed employee and still has their attendance, payroll or offer letter history. Choose a new ID.' }); const employee = await Employee.create(input); try { await User.create({ loginId: input.employeeId, employeeId: input.employeeId, passwordHash: await hashPassword(input.employeeId), role: 'EMPLOYEE', mustChangePassword: false, passwordVersion: 2 }); } catch (error) { await Employee.deleteOne({ _id: employee._id }); throw error; } await audit(req, 'EMPLOYEE_CREATED', input.employeeId); res.status(201).json({ employee, initialPassword: input.employeeId }); } catch (e) { next(e); } });
 router.post('/admin/employees/:employeeId/reset-password', requireAuth, requireAdmin, async (req, res, next) => { try {
   const employeeId = paramId(req.params.employeeId);
   const input = parse(z.object({ newPassword: z.string().min(8, 'Temporary password must be at least 8 characters').max(200).optional() }), req.body ?? {});
@@ -405,17 +406,18 @@ router.patch('/admin/employees/:employeeId', requireAuth, requireAdmin, async (r
   const current = await Employee.findOne({ employeeId }).lean();
   if (!current) return res.status(404).json({ error: 'Employee not found' });
   if (nextEmployeeId !== employeeId) {
-    const [duplicateEmployee, duplicateUser, attendanceConflict, reportConflict, payrollConflict, leaveConflict, structureConflict] = await Promise.all([
+    const [duplicateEmployee, duplicateUser, attendanceConflict, reportConflict, payrollConflict, leaveConflict, structureConflict, offerLetterConflict] = await Promise.all([
       Employee.findOne({ employeeId: nextEmployeeId, _id: { $ne: current._id } }).select('_id').lean(),
       User.findOne({ $or: [{ loginId: nextEmployeeId }, { employeeId: nextEmployeeId }], _id: { $ne: current._id } }).select('_id').lean(),
       Attendance.exists({ employeeId: nextEmployeeId }),
       EodReport.exists({ employeeId: nextEmployeeId }),
       PayrollRecord.exists({ employeeId: nextEmployeeId }),
       Leave.exists({ employeeId: nextEmployeeId }),
-      EmployeeSalaryStructure.exists({ employeeId: nextEmployeeId })
+      EmployeeSalaryStructure.exists({ employeeId: nextEmployeeId }),
+      OfferLetter.exists({ employeeId: nextEmployeeId })
     ]);
     if (duplicateEmployee || duplicateUser) return res.status(409).json({ error: 'That employee ID is already in use' });
-    if (attendanceConflict || reportConflict || payrollConflict || leaveConflict || structureConflict) return res.status(409).json({ error: 'The new employee ID already has historical records; choose an unused ID' });
+    if (attendanceConflict || reportConflict || payrollConflict || leaveConflict || structureConflict || offerLetterConflict) return res.status(409).json({ error: 'The new employee ID already has historical records; choose an unused ID' });
     // Read receipts left behind by a removed employee with the new ID would collide; they hold no history.
     await Notification.deleteMany({ employeeId: nextEmployeeId });
     // Login-critical records first, so the employee can always sign in with the new ID.
@@ -429,7 +431,8 @@ router.patch('/admin/employees/:employeeId', requireAuth, requireAdmin, async (r
       Notification.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
       EodReport.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
       EmployeeSalaryStructure.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
-      PayrollRecord.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } })
+      PayrollRecord.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } }),
+      OfferLetter.updateMany({ employeeId }, { $set: { employeeId: nextEmployeeId } })
     ]);
   }
   const employee = await Employee.findOneAndUpdate({ _id: current._id }, { $set: { ...input, employeeId: nextEmployeeId } }, { new: true, runValidators: true }).lean();
@@ -688,5 +691,8 @@ router.post('/employee/push/devices/remove', requireAuth, requireEmployee, async
   await PushDevice.deleteOne({ key, employeeId: req.auth!.employeeId });
   res.json({ removed: true });
 } catch (e) { next(e); } });
+
+// Offer letters (upload, notify, view, download): see offerLetters.ts.
+router.use(offerLetterRoutes);
 
 export default router;

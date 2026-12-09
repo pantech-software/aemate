@@ -281,6 +281,10 @@ async function request(path: string, init: RequestInit, session?: Session): Prom
   else {
     try { response = await send(path, init); } catch (error) { logNetworkError(path, init, error); throw backendUnavailable(); }
   }
+  return readJson(path, init, response);
+}
+
+async function readJson(path: string, init: RequestInit, response: Response): Promise<any> {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     console.error('[WEB_API_ERROR]', { url: API + path, method: init.method ?? 'GET', status: response.status, error: body.error, requestId: body.requestId });
@@ -294,6 +298,16 @@ async function request(path: string, init: RequestInit, session?: Session): Prom
     throw new ApiError(body.error || `Request failed (${response.status})`, response.status, body.code, body);
   }
   return body;
+}
+
+/**
+ * Upload a file as the raw request body (not JSON), with optional metadata headers (values are URI-encoded,
+ * so any name survives). Returns the JSON answer; errors are reported like api().
+ */
+export async function uploadFile(path: string, file: Blob, contentType: string, headers: Record<string, string> = {}): Promise<any> {
+  const init: RequestInit = { method: 'POST', body: file, headers: { 'content-type': contentType, ...Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, encodeURIComponent(value)])) } };
+  try { return await readJson(path, init, await authorizedFetch(path, init)); }
+  finally { clearReadCache(); } // something changed: no page may show older data than this
 }
 
 /** Download an authenticated file (CSV export, salary slip PDF) and hand it to the user. */

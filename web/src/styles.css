@@ -1064,3 +1064,12 @@ a.button:hover { border-color: var(--brand); }
 .pr-incomplete-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 .pr-check { display: inline-flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; cursor: pointer; }
 .pr-check input { width: 18px; height: 18px; min-height: 0; margin: 1px 0 0; flex: none; accent-color: var(--brand-solid); }
+
+/* Offer letters: file picker */
+.file-drop { position: relative; border: 1.5px dashed var(--border-strong); border-radius: var(--radius-sm); padding: 14px 16px; background: var(--surface); cursor: pointer; transition: border-color .15s, background .15s; }
+.file-drop:hover, .file-drop:focus-within { border-color: var(--brand); background: var(--brand-soft); }
+.file-drop.has-file { border-style: solid; border-color: var(--good); background: var(--good-soft); }
+.file-drop input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; min-height: 0; }
+.file-drop-text { font-weight: 400; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
+.file-drop.has-file .file-drop-text { color: var(--text); }
+.file-problem { color: var(--bad); margin-top: -4px; }
