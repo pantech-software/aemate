@@ -3,6 +3,7 @@ import { api, storeSession, type Session } from '../session';
 import { Notice, PasswordInput } from '../Shell';
 import { Logo } from '../Logo';
 import { ThemeSwitch } from '../ThemeSwitch';
+import { useServerStarting } from '../ServerWakeNotice';
 
 const normalizeEmployeeId = (value: string) => value.normalize('NFKC').replace(/[​-‍﻿]/g, '').trim().toUpperCase();
 
@@ -12,6 +13,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const serverStarting = useServerStarting();
   const switchTo = (isEmployee: boolean) => { setEmployee(isEmployee); setPassword(''); setError(''); };
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -46,7 +48,7 @@ export default function Login() {
         <label>Password<PasswordInput value={password} onChange={setPassword} /></label>
         {employee && <p className="hint">First time signing in? Your password is your Employee ID.</p>}
         <Notice kind="error">{error}</Notice>
-        <button className="primary block" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        <button className="primary block" type="submit" disabled={busy}>{busy ? (serverStarting ? 'Starting the server…' : 'Signing in…') : 'Sign in'}</button>
       </form>
       <p className="hint center">Forgot your password? Ask your admin to reset it.</p>
     </div>

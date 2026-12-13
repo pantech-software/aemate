@@ -8,7 +8,8 @@ const RADIUS_PRESETS = [50, 100, 200, 500, 1000];
 
 export default function AdminOffice({ session }: { session: Session }) {
   const [office, setOffice] = useState<any>(null);
-  const [form, setForm] = useState({ name: '', locationLabel: '', radiusMeters: 100, maxGpsAccuracyMeters: 100, laptopMaxGpsAccuracyMeters: 500 });
+  const [form, setForm] = useState({ name: '', locationLabel: '', radiusMeters: 100, maxGpsAccuracyMeters: 100, laptopMaxGpsAccuracyMeters: 500, networkIps: '' });
+  const [myIp, setMyIp] = useState('');
   const [point, setPoint] = useState<Point | null>(null);
   const [loading, setLoading] = useState(true);
   const [capturing, setCapturing] = useState(false);
@@ -20,9 +21,12 @@ export default function AdminOffice({ session }: { session: Session }) {
     const offices = await api('/admin/offices', {}, session);
     const active = offices.find((item: any) => item.status === 'ACTIVE') ?? null;
     setOffice(active);
-    if (active) setForm({ name: active.name, locationLabel: active.locationLabel, radiusMeters: active.radiusMeters, maxGpsAccuracyMeters: active.maxGpsAccuracyMeters ?? 100, laptopMaxGpsAccuracyMeters: active.laptopMaxGpsAccuracyMeters ?? 500 });
+    if (active) setForm({ name: active.name, locationLabel: active.locationLabel, radiusMeters: active.radiusMeters, maxGpsAccuracyMeters: active.maxGpsAccuracyMeters ?? 100, laptopMaxGpsAccuracyMeters: active.laptopMaxGpsAccuracyMeters ?? 500, networkIps: (active.networkIps ?? []).join(', ') });
   };
   useEffect(() => { void load().catch(e => setError(e.message)).finally(() => setLoading(false)); }, []);
+  useEffect(() => { void api('/admin/network/my-ip', {}, session).then(result => setMyIp(result.ip ?? '')).catch(() => undefined); }, []);
+  const ipList = (text: string) => text.split(/[\s,]+/).map(value => value.trim()).filter(Boolean);
+  const addMyIp = () => { if (myIp && !ipList(form.networkIps).includes(myIp)) setForm({ ...form, networkIps: [...ipList(form.networkIps), myIp].join(', ') }); };
 
   const capture = async () => {
     setCapturing(true); setError(''); setMessage('');
@@ -37,7 +41,7 @@ export default function AdminOffice({ session }: { session: Session }) {
     if (point && point.accuracy > 50 && !await confirmDialog({ title: 'Save a weak GPS reading?', message: `This reading is only accurate to ±${Math.round(point.accuracy)} m, so the office position may be off. Capturing again near a window usually gives a better reading.`, confirmLabel: 'Save anyway', cancelLabel: 'Capture again' })) return;
     setSaving(true);
     try {
-      const body = JSON.stringify({ name: form.name.trim(), locationLabel: form.locationLabel.trim(), latitude, longitude, radiusMeters: Math.round(Number(form.radiusMeters)), maxGpsAccuracyMeters: Number(form.maxGpsAccuracyMeters), laptopMaxGpsAccuracyMeters: Number(form.laptopMaxGpsAccuracyMeters), status: 'ACTIVE' });
+      const body = JSON.stringify({ name: form.name.trim(), locationLabel: form.locationLabel.trim(), latitude, longitude, radiusMeters: Math.round(Number(form.radiusMeters)), maxGpsAccuracyMeters: Number(form.maxGpsAccuracyMeters), laptopMaxGpsAccuracyMeters: Number(form.laptopMaxGpsAccuracyMeters), networkIps: ipList(form.networkIps), status: 'ACTIVE' });
       const saved = office ? await api(`/admin/offices/${office._id}`, { method: 'PATCH', body }, session) : await api('/admin/offices', { method: 'POST', body }, session);
       setOffice(saved); setPoint(null);
       setMessage('Office location saved. Attendance punches are now checked against these settings.');
@@ -68,6 +72,11 @@ export default function AdminOffice({ session }: { session: Session }) {
         <label>Maximum GPS error — phones (metres)<input type="number" min={10} max={1000} step={1} value={form.maxGpsAccuracyMeters} onChange={event => setForm({ ...form, maxGpsAccuracyMeters: Number(event.target.value) })} required /></label>
         <label>Maximum location error — laptops (metres)<input type="number" min={10} max={5000} step={1} value={form.laptopMaxGpsAccuracyMeters} onChange={event => setForm({ ...form, laptopMaxGpsAccuracyMeters: Number(event.target.value) })} required /></label>
         <p className="hint span-all">A punch is accepted when the phone is within the radius (plus its GPS error) and its GPS error is no more than the maximum above. A larger radius makes punching easier indoors and in nearby parking or lobby areas; 100 m suits a single building, 200–500 m a campus. Laptops have no GPS chip, so their location (from Windows) is rougher; they get their own, looser limit, but the radius itself is never stretched by more than the phone limit. Changes apply to the next punch.</p>
+        <label className="span-all">Office internet address(es) — optional
+          <input value={form.networkIps} onChange={event => setForm({ ...form, networkIps: event.target.value })} placeholder="e.g. 203.0.113.7, 198.51.100.20" inputMode="text" autoCapitalize="none" spellCheck={false} />
+          {myIp && <span className="preset-row"><span className="muted">This device is on {myIp}</span><button type="button" className="small" onClick={addMyIp} disabled={ipList(form.networkIps).includes(myIp)}>{ipList(form.networkIps).includes(myIp) ? 'Added' : 'Add this address'}</button></span>}
+        </label>
+        <p className="hint span-all">Location can be faked on a phone. When the office Wi-Fi address is set here, a punch sent from any other connection (for example mobile data) is still recorded, but marked “Check location” on the Attendance page for you to review. Add it with “Add this address” from a phone and from a laptop on the office Wi-Fi (one may use the older IPv4 address and the other IPv6). If the office internet provider changes the address, punches will be marked until you add the new one. Punches are also marked when they repeat an earlier day's exact GPS point or jump an impossible distance, and refused when an Android phone reports a fake GPS app.</p>
         <div className="form-actions span-all"><button className="primary" type="submit" disabled={saving || loading}>{saving ? 'Saving…' : 'Save office settings'}</button></div>
       </div>
     </form>

@@ -1,12 +1,19 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
-import { api, getSession, prefetch, sessionIdentity, subscribeToSession, updateSession, type Session } from './session';
+import { api, getSession, prefetch, serverWake, sessionIdentity, subscribeToSession, updateSession, type Session } from './session';
+import { ServerWakeNotice } from './ServerWakeNotice';
 import { Shell, useCurrentPage } from './Shell';
 import { isInsideMobileApp } from './download';
 import { captureAnnouncementFromUrl } from './push';
 import { initTheme } from './theme';
 import { preventWheelOnNumberInputs } from './numberInputs';
+// Start waking the API right away (it may have gone to sleep after a quiet period), so its start-up runs while
+// the person types their password or the phone finds its location; again whenever the app comes back.
+serverWake.wakeIfStale();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') serverWake.wakeIfStale(); });
+window.addEventListener('online', () => serverWake.wakeIfStale());
+window.addEventListener('pageshow', event => { if (event.persisted) serverWake.wakeIfStale(); });
 initTheme();
 preventWheelOnNumberInputs();
 captureAnnouncementFromUrl();
@@ -206,7 +213,7 @@ function App() {
   let content: React.ReactNode;
   if (!session) content = <Login />;
   else content = session.role === 'EMPLOYEE' ? <EmployeeWorkspace key={sessionIdentity(session)} session={session} /> : <AdminWorkspace key={sessionIdentity(session)} session={session} />;
-  return <><Suspense fallback={<div className="page-loading" role="status" aria-label="Loading" />}>{content}</Suspense><InstallPrompt /></>;
+  return <><Suspense fallback={<div className="page-loading" role="status" aria-label="Loading" />}>{content}</Suspense><ServerWakeNotice popup={!!session} /><InstallPrompt /></>;
 }
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js'); });

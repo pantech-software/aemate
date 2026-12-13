@@ -4,6 +4,20 @@ import { SearchSelect, employeeOptions } from '../SearchSelect';
 import { api, downloadFile, readCached, type Session } from '../session';
 import { businessDate, businessMonth, formatDate, lateNote, periodRange, PERIOD_OPTIONS, type Period, formatDuration, formatMonth, formatTime, istInputToIso, isoToIstInput } from '../dates';
 import { Modal, Notice, PageHeader, Shell } from '../Shell';
+import { lateAbsentHint, punchedInButAbsent } from '../attendanceStatus';
+
+// Signs that a punch's location may be faked, from the server (services/locationIntegrity.ts), for review.
+const INTEGRITY_LABEL: Record<string, string> = {
+  REUSED_COORDINATES: 'Exactly the same GPS point as an earlier day (real GPS always varies slightly)',
+  IMPOSSIBLE_TRAVEL: 'Too far from the previous location for the time between them',
+  OFF_OFFICE_NETWORK: 'Not sent from the office internet connection',
+  MOCK_LOCATION: 'The phone reported a fake GPS app'
+};
+function IntegrityNote({ punch }: { punch: any }) {
+  const flags: string[] = punch?.integrityFlags ?? [];
+  if (!flags.length) return null;
+  return <small className="tag tag-bad integrity-flag" title={flags.map(flag => INTEGRITY_LABEL[flag] ?? flag).join('\n')}>Check location</small>;
+}
 
 const STATUSES = [['PRESENT', 'Present'], ['LATE', 'Late'], ['HALF_DAY', 'Half day'], ['EARLY_LEAVE', 'Early leave'], ['ON_LEAVE', 'On leave'], ['ABSENT', 'Absent'], ['INCOMPLETE', 'Incomplete']];
 const STATUS_LABEL: Record<string, string> = Object.fromEntries([['PRESENT', 'Present'], ['LATE', 'Late'], ['HALF_DAY', 'Half day'], ['EARLY_LEAVE', 'Early leave'], ['ON_LEAVE', 'On leave'], ['ABSENT', 'Absent'], ['INCOMPLETE', 'Incomplete'], ['HOLIDAY', 'Holiday'], ['WEEKLY_OFF', 'Weekly off']]);
@@ -162,10 +176,10 @@ export default function AdminAttendance({ session }: { session: Session }) {
         {loading ? <tr><td colSpan={6}>Loading…</td></tr> : rows.length ? rows.slice(0, shown).map((row: any) => <tr key={`${row.employeeId}-${row.date}`} className={row.status === 'ABSENT' ? 'row-absent' : ['HOLIDAY', 'WEEKLY_OFF'].includes(row.status) ? 'row-off' : ''}>
           {/* One employee: each card is a day. Everyone: each card is a person (with the date when several days are shown). */}
           <td data-label={oneEmployee ? 'Date' : 'Employee'}>{oneEmployee ? <strong>{formatDate(row.date)}</strong> : <><strong>{row.name}</strong><br /><small className="muted">{range.singleDay ? row.employeeId : `${formatDate(row.date)} · ${row.employeeId}`}</small></>}</td>
-          <td data-label="Punch in"><span className={['LATE', 'HALF_DAY'].includes(row.status) ? 'warn-text' : ''}>{formatTime(row.punchIn?.timestamp)}</span>{row.punchIn && <small className="muted place">{row.punchIn.locationName || 'Office'}{row.punchIn.distanceFromOffice != null ? ` · ${Math.round(row.punchIn.distanceFromOffice)} m` : ''}</small>}</td>
-          <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}{row.punchOut && <small className="muted place">{row.punchOut.locationName || 'Office'}{row.punchOut.distanceFromOffice != null ? ` · ${Math.round(row.punchOut.distanceFromOffice)} m` : ''}</small>}</td>
+          <td data-label="Punch in"><span className={['LATE', 'HALF_DAY'].includes(row.status) ? 'warn-text' : ''}>{formatTime(row.punchIn?.timestamp)}</span>{row.punchIn && <small className="muted place">{row.punchIn.locationName || 'Office'}{row.punchIn.distanceFromOffice != null ? ` · ${Math.round(row.punchIn.distanceFromOffice)} m` : ''}</small>}<IntegrityNote punch={row.punchIn} /></td>
+          <td data-label="Punch out">{formatTime(row.punchOut?.timestamp)}{row.punchOut && <small className="muted place">{row.punchOut.locationName || 'Office'}{row.punchOut.distanceFromOffice != null ? ` · ${Math.round(row.punchOut.distanceFromOffice)} m` : ''}</small>}<IntegrityNote punch={row.punchOut} /></td>
           <td data-label="Hours">{row.totalWorkingMinutes ? <strong>{formatDuration(row.totalWorkingMinutes)}</strong> : '--'}</td>
-          <td data-label="Status" className="cell-badge"><span className={`tag ${statusTone(row.status)}`}>{String(row.status || '--').replace('_', ' ')}</span></td>
+          <td data-label="Status" className="cell-badge"><span className={`tag ${statusTone(row.status)}`} title={lateAbsentHint(row)}>{punchedInButAbsent(row) ? 'ABSENT · LATE PUNCH' : String(row.status || '--').replace('_', ' ')}</span></td>
           {isSuperAdmin && <td data-label="" className="cell-correct"><button className="small ghost" onClick={() => beginCorrection(row)}>Correct</button></td>}
         </tr>) : <tr><td colSpan={6}>No attendance for this selection.</td></tr>}
       </tbody></table></div>

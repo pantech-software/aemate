@@ -24,6 +24,27 @@ type PushRegisterMessage = { type: 'push-register'; ask?: boolean };
 // The page tells the app its appearance so the status bar and edges match (light page: dark icons, and the reverse).
 type ThemeMessage = { type: 'theme'; theme: 'light' | 'dark' };
 const PAGE_BACKGROUND = { light: '#ffffff', dark: '#111a2b' } as const;
+// The page asks the app for the position before a punch. Read natively, Android also reports whether it comes from
+// a mock location provider (a "fake GPS" app); the server refuses those punches.
+type LocationMessage = { type: 'location'; id: string };
+// Tells the page this build can answer location requests (older builds cannot; the page then uses the browser's).
+const ANNOUNCE_NATIVE_LOCATION = 'window.AENativeLocation = true; true;';
+
+async function readLocation(): Promise<{ ok: boolean; latitude?: number; longitude?: number; accuracy?: number; mocked?: boolean }> {
+  try {
+    const permission = await Location.getForegroundPermissionsAsync();
+    if (!permission.granted) return { ok: false };
+    // A reading from the last few seconds is instant; otherwise ask for a fresh, precise one.
+    const recent = await Location.getLastKnownPositionAsync({ maxAge: 10_000, requiredAccuracy: 75 });
+    const position = recent ?? await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 14_000))
+    ]);
+    if (!position) return { ok: false };
+    const { latitude, longitude, accuracy } = position.coords;
+    return { ok: true, latitude, longitude, accuracy: accuracy ?? undefined, ...(typeof position.mocked === 'boolean' ? { mocked: position.mocked } : {}) };
+  } catch { return { ok: false }; }
+}
 
 // Announcements arrive as phone notifications. Show them even while the app is open.
 Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: false }) });
@@ -93,9 +114,15 @@ export default function App() {
   const onMessage = useCallback(async (event: WebViewMessageEvent) => {
     // Only the app's own pages may ask the phone to save files.
     if (!sameOrigin(event.nativeEvent.url)) return;
-    let message: DownloadMessage | PushRegisterMessage | ThemeMessage;
+    let message: DownloadMessage | PushRegisterMessage | ThemeMessage | LocationMessage;
     try { message = JSON.parse(event.nativeEvent.data); } catch { return; }
     if (message?.type === 'theme') { if (message.theme === 'light' || message.theme === 'dark') setPageTheme(message.theme); return; }
+    if (message?.type === 'location') {
+      const id = String(message.id ?? '').slice(0, 64);
+      const result = await readLocation();
+      webView.current?.injectJavaScript(`window.dispatchEvent(new CustomEvent('ae-native-location', { detail: ${JSON.stringify({ id, ...result })} })); true;`);
+      return;
+    }
     if (message?.type === 'push-register') {
       // The page saves the token for the signed-in employee.
       const result = await getPushToken(!!message.ask);
@@ -138,6 +165,7 @@ export default function App() {
       originWhitelist={__DEV__ ? ['https://*', 'http://*', 'about:*', 'blob:*'] : ['https://*', 'about:*', 'blob:*']}
       onShouldStartLoadWithRequest={onShouldStartLoad}
       geolocationEnabled
+      injectedJavaScriptBeforeContentLoaded={ANNOUNCE_NATIVE_LOCATION}
       javaScriptEnabled
       domStorageEnabled
       pullToRefreshEnabled

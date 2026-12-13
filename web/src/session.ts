@@ -3,6 +3,8 @@
 // token actually sent is always the latest one in storage, so long-lived
 // closures (polling, intervals) can never send a stale token.
 
+import { createServerWake, healthUrlFor } from './serverWake';
+
 export type Session = { accessToken: string; refreshToken: string; role: 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE'; employeeId?: string; loginId?: string; name?: string; mustChangePassword?: boolean };
 
 export const SESSION_STORAGE_KEY = 'ae-session';
@@ -24,6 +26,17 @@ function resolveApiBase() {
   return `${protocol}//${host}:5000/api`;
 }
 export const API = resolveApiBase();
+
+/** How long the last cold start took on this device, for the "Starting the server" countdown. */
+export const LAST_COLD_START_KEY = 'ae-server-cold-start-ms';
+/** Wakes the API after it has been asleep; see serverWake.ts. */
+export const serverWake = createServerWake({
+  healthUrl: healthUrlFor(API),
+  onColdStart: took => { try { localStorage.setItem(LAST_COLD_START_KEY, String(Math.round(took))); } catch { /* storage unavailable */ } }
+});
+// An answer below 500 comes from the API itself, so the server is up. 5xx may come from the host's router
+// while the server is still starting.
+const noteAnswer = (response: Response) => { if (response.status < 500) serverWake.markAlive(); return response; };
 
 /** An API error response. `code` and `body` carry structured details (e.g. distance from office). */
 export class ApiError extends Error {
@@ -148,8 +161,10 @@ async function refreshUnderLock(failedToken: string): Promise<string> {
   let response: Response | null = null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
   const timeout = controller ? setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS) : undefined;
+  // Wait for a sleeping server first, so its start-up does not use up this request's time limit.
+  await serverWake.ensureAwake();
   try {
-    response = await fetch(API + '/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: stored.refreshToken }), signal: controller?.signal });
+    response = noteAnswer(await fetch(API + '/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: stored.refreshToken }), signal: controller?.signal }));
   } catch {
     response = null;
   } finally {
@@ -197,8 +212,27 @@ async function tokenAfterUnauthorized(failedToken: string): Promise<string> {
 
 // ---- requests ------------------------------------------------------------
 
-function send(path: string, init: RequestInit, accessToken?: string) {
-  return fetch(API + path, { ...init, headers: { 'content-type': 'application/json', ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}), ...(init.headers || {}) } });
+async function send(path: string, init: RequestInit, accessToken?: string) {
+  const go = async () => noteAnswer(await fetch(API + path, { ...init, headers: { 'content-type': 'application/json', ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}), ...(init.headers || {}) } }));
+  // A change (sign-in, punch, leave request, ...) is sent only once the server is awake, so it is never left
+  // hanging through a cold start, and is never repeated.
+  if (init.method && init.method.toUpperCase() !== 'GET') {
+    await serverWake.ensureAwake();
+    return go();
+  }
+  // Reads go straight out, so a warm server answers without an extra round trip. If one fails because the
+  // server was asleep (the connection dropped while it started, or the host's router answered 502/504), wait
+  // for the server to wake and ask once more: reads are safe to repeat, and an app reopened after a quiet
+  // period then shows its data instead of an error.
+  let first: Response | undefined;
+  try {
+    first = await go();
+    if (first.status !== 502 && first.status !== 504) return first;
+  } catch (error) {
+    if (!(await serverWake.wake())) throw error;
+    return go();
+  }
+  return (await serverWake.wake()) ? go() : first;
 }
 
 /**

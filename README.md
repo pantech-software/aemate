@@ -25,7 +25,9 @@ Attendance, leave, EOD reporting and payroll for AE Global. One web app (React P
 - `TRUST_PROXY_HOPS=1` behind Render/a load balancer; `0` when the API is exposed directly (the compose file sets 0).
 - Optional: `APP_TIMEZONE` (default `Asia/Kolkata`), `OFFICE_DEFAULT_*`, `PAID_LEAVE_START_MONTH` (YYYY-MM, default `2026-12`).
 
-`GET /health` returns 200 only when the database is connected. Every response carries an `x-request-id`, which also appears in the server logs.
+`GET /health` returns 200 only once start-up has finished and the database is connected (503 with `"status":"starting"` before that). Every response carries an `x-request-id`, which also appears in the server logs.
+
+**Sleeping server (Render free plan)** — a free Render instance sleeps after 15 minutes without traffic, and the next request waits 30–60 s while it starts (scheduled announcement notifications also wait until something wakes it). The fix for production is a paid instance (Render *Starter*), which never sleeps. On the free plan, the web app keeps the wait short and visible: it wakes the server the moment it opens or comes back to the foreground (so start-up overlaps with typing a password or finding a GPS position), sends sign-ins, punches and other changes once the server answers, and shows a countdown with a progress bar meanwhile: a "Server is starting, please wait" pop-up on signed-in screens (an app reopened after a quiet period; it can be sent to the background), and a banner on the sign-in screen so people can type their password meanwhile. If a page's data request fails while the server starts, it is repeated once the server is up, so the page fills in without a reload (changes such as punches are never repeated). The countdown uses how long the last start-up took on that device.
 
 **Docker** — `docker compose up -d --build` runs MongoDB (not exposed to the host, with a health check) and the API on port 5000.
 
@@ -37,8 +39,8 @@ Attendance, leave, EOD reporting and payroll for AE Global. One web app (React P
 
 ## How attendance and payroll work
 
-- **Punching** is checked on the server against the office location: within the office radius, and with a GPS accuracy at or below the office limit (phones and laptops have separate limits, set on the Office location page). Writes are conditional, so a double tap cannot create two punches.
-- **Status** comes from the punch-in time (IST): after 10:10 late, after 10:30 half day, after 12:00 absent. Three late marks in a month cost half a day, four cost a full day.
+- **Punching** is checked on the server against the office location: within the office radius, and with a GPS accuracy at or below the office limit (phones and laptops have separate limits, set on the Office location page). Writes are conditional, so a double tap cannot create two punches. After a punch the button ignores taps for a moment, a punch-out within an hour of the punch-in asks "Punch out now?", and the server refuses a punch-out within 2 minutes of the punch-in (a hurried second tap), so one tap too many never punches straight out again. If the answer to a punch is lost (connection dropped), the app asks the server whether it was saved instead of guessing.
+- **Status** comes from the punch-in time (IST): after 10:10 late, after 10:30 half day, after 12:00 absent. The punch is still recorded; the app says so when punching in, and such days read "Absent · punched in late". Three late marks in a month cost half a day, four cost a full day.
 - **Corrections** (super admin) are audited with before/after values. A status chosen by the super admin overrides the automatic one; "Automatic" keeps the time-based rule. Corrections and approved-leave changes send any generated/approved/published payroll for that month back to "Needs approval".
 - **Paid leave**: every employee earns 1 paid leave day per month they are employed, and unused days carry forward. When applying, the employee (or an admin recording leave) chooses whether to **use paid leave**; the form shows how many paid days are left for that month. Leave that uses paid leave takes it from the balance, earliest day first, and days beyond the balance are LOP; leave without it is LOP and keeps the balance. Pending requests that use paid leave hold their days, and the server rechecks the balance on save. Leave recorded before this choice existed (and days a super admin marks On leave) uses the balance automatically. Admins and super admins see every employee's balance on the Leave page; employees see theirs on My leave. The rule applies from `PAID_LEAVE_START_MONTH` (default `2026-12`); earlier months keep the old rule (all non-unpaid leave paid). Changing approved leave sends payroll for that month **and every later month** back to "Needs approval", because the balance carries forward.
 - **Payroll** = monthly gross ÷ calendar days × (calendar days − LOP days) − deductions. Days before the joining date or after the leaving date (set when an employee is disabled) are LOP. Payroll can only be generated once a month has finished.
@@ -49,11 +51,14 @@ Attendance, leave, EOD reporting and payroll for AE Global. One web app (React P
 
 - A new employee's password is their Employee ID; they can change it from Change password (minimum 8 characters, not the login ID).
 - Changing or resetting a password, or disabling an account, signs it out on every device immediately.
+- Passwords are hashed with argon2id at OWASP's recommended setting (19 MiB, 2 passes). Hashes made with older settings still work and are upgraded on the person's next sign-in.
 - Rate limits count failed sign-ins per account and per network, and API traffic per user, so an office sharing one Wi-Fi IP is not locked out.
 
 ## Limits to be aware of
 
-- GPS readings come from the employee's device; location-only attendance cannot fully stop a determined person from faking their location. Laptops have no GPS chip, so their location comes from Wi-Fi.
+- GPS readings come from the employee's device; location-only attendance cannot fully stop a determined person from faking their location. What the app does about it:
+  - **Android app**: the app reads the position itself, and Android says when it comes from a fake GPS app; those punches are refused. This needs a new app build (`eas build`); older builds and the browser keep working without this check.
+  - **Marked for review** ("Check location" on the Attendance page, never shown to the employee): exactly the same GPS point as an earlier day (real GPS always varies slightly), an impossible jump from the previous location, and, when the office internet address is set on the Office location page, a punch sent from another connection (e.g. mobile data). Marked punches are still recorded. Laptops have no GPS chip, so their location comes from Wi-Fi.
 - Face/liveness verification is not active (the `biometric/` service is not deployed and its API routes have been removed).
 
 ## Phone notifications (announcements)

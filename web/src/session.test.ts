@@ -391,3 +391,41 @@ describe('read cache (pages open with their last data)', () => {
     expect(readCached('/employee/leaves')).toBeUndefined();
   });
 });
+
+describe('reads after the server was asleep', () => {
+  const signedIn = () => { storage.setItem(KEY, JSON.stringify(session('A1', 'R1'))); return session('A1', 'R1') as any; };
+
+  it('asks /health only when a read fails, then repeats the read once the server is awake', async () => {
+    const { api } = await loadModule();
+    let dropped = false;
+    handler = call => {
+      if (call.path === '/health') return json(200, { status: 'ok' });
+      if (!dropped) { dropped = true; throw new TypeError('Failed to fetch'); }
+      return json(200, { ok: true });
+    };
+    await expect(api('/employee/me', {}, signedIn())).resolves.toEqual({ ok: true });
+    expect(calls.map(call => call.path)).toEqual(['/employee/me', '/health', '/employee/me']);
+  });
+
+  it('repeats a read the host router answered with 502 while the server started', async () => {
+    const { api } = await loadModule();
+    let first = true;
+    handler = call => call.path === '/health' ? json(200, {}) : first ? (first = false, json(502, {})) : json(200, { ok: true });
+    await expect(api('/employee/me', {}, signedIn())).resolves.toEqual({ ok: true });
+    expect(calls.map(call => call.path)).toEqual(['/employee/me', '/health', '/employee/me']);
+  });
+
+  it('a warm server answers reads with no extra request', async () => {
+    const { api } = await loadModule();
+    handler = () => json(200, { ok: true });
+    await api('/employee/me', {}, signedIn());
+    expect(calls.map(call => call.path)).toEqual(['/employee/me']);
+  });
+
+  it('never repeats a change: a dropped punch is reported, not sent twice', async () => {
+    const { api } = await loadModule();
+    handler = call => { if (call.path === '/health') return json(200, {}); throw new TypeError('Failed to fetch'); };
+    await expect(api('/attendance/punch-in', { method: 'POST', body: '{}' }, signedIn())).rejects.toThrow('Cannot reach the server');
+    expect(calls.filter(call => call.path === '/attendance/punch-in')).toHaveLength(1);
+  });
+});

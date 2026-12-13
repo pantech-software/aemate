@@ -6,8 +6,17 @@ export type UserRole = 'SUPER_ADMIN' | 'ADMIN' | 'EMPLOYEE';
 // `tv` is the user's token version. Incrementing User.tokenVersion (password
 // change, admin reset, account disabled) invalidates every token issued before.
 export type AuthClaims = { sub: string; loginId: string; role: UserRole; employeeId?: string; tv?: number; tokenType: 'access' | 'refresh' };
-export const hashPassword = (password: string) => argon2.hash(password, { type: argon2.argon2id });
+// OWASP's recommended argon2id setting (19 MiB, 2 passes, 1 lane). The library default (64 MiB, 3 passes,
+// 4 lanes) does about 5x the work and takes ~1 s per sign-in on a small, CPU-throttled instance, and each
+// concurrent sign-in holds 64 MiB. verify() reads the parameters from the stored hash, so older hashes keep
+// working and are upgraded on the next successful sign-in (see passwordNeedsRehash).
+export const PASSWORD_HASH_OPTIONS = { type: argon2.argon2id, memoryCost: 19_456, timeCost: 2, parallelism: 1 } as const;
+export const hashPassword = (password: string) => argon2.hash(password, PASSWORD_HASH_OPTIONS);
 export const verifyPassword = (hash: string, password: string) => argon2.verify(hash, password);
+/** True when a stored hash was made with other parameters than PASSWORD_HASH_OPTIONS. */
+export function passwordNeedsRehash(hash: string) {
+  try { return argon2.needsRehash(hash, PASSWORD_HASH_OPTIONS); } catch { return false; }
+}
 export function signAccessToken(claims: Omit<AuthClaims, 'tokenType'>) { return jwt.sign({ ...claims, tokenType: 'access' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m' }); }
 export function signRefreshToken(claims: Omit<AuthClaims, 'tokenType'>) { return jwt.sign({ ...claims, tokenType: 'refresh' }, env.JWT_REFRESH_SECRET, { expiresIn: '7d' }); }
 export function verifyAccessToken(token: string) { return jwt.verify(token, env.JWT_ACCESS_SECRET) as AuthClaims; }

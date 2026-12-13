@@ -5,7 +5,7 @@ import mongoose from 'mongoose';
 import { ZodError } from 'zod';
 import { connectDatabase } from './db.js';
 import { env } from './config/env.js';
-import { Announcement, Holiday, Office, User } from './models.js';
+import { Announcement, Attendance, Holiday, Office, User } from './models.js';
 import { hashPassword } from './security.js';
 import crypto from 'node:crypto';
 import routes from './routes.js';
@@ -19,6 +19,17 @@ async function dropParallelArrayIndexes() {
   for (const model of [Holiday, Announcement]) {
     try { await model.collection.dropIndex('officeIds_1_departments_1'); console.log(`Removed invalid index from ${model.collection.collectionName}`); }
     catch (error: any) { if (error?.codeName !== 'IndexNotFound' && error?.code !== 27 && error?.codeName !== 'NamespaceNotFound' && error?.code !== 26) console.warn('Could not check indexes:', error?.message); }
+  }
+}
+
+// One attendance record per employee per day is what stops a double tap or a second device from creating two
+// punches; it relies on a unique index that MongoDB builds in the background at start-up. If duplicate rows
+// already exist the build fails silently, so check for it and say so loudly in the logs.
+async function checkAttendanceUniqueIndex() {
+  try { await Attendance.init(); } catch (error: any) { console.error('[ATTENDANCE_INDEX_BUILD_FAILED]', error?.message); }
+  const indexes: any[] = await Attendance.collection.indexes().catch(() => []);
+  if (!indexes.some(index => index.unique && index.key?.employeeId === 1 && index.key?.date === 1)) {
+    console.error('[ATTENDANCE_UNIQUE_INDEX_MISSING] The unique (employeeId, date) index on attendances is missing, so duplicate same-day punches are possible. Remove duplicate attendance rows and restart the API.');
   }
 }
 
@@ -66,6 +77,23 @@ async function ensureDefaultOffice() {
   console.log('Created the default office from OFFICE_DEFAULT_LATITUDE/LONGITUDE. Verify these coordinates in Admin > Office location.');
 }
 
+// Readiness. On a cold start (deploy, crash restart, or a free instance waking from sleep) the port opens at
+// once, so the host routes the waiting request to this process straight away, while the database connects
+// and the start-up checks run. API requests that arrive meanwhile wait here for up to STARTUP_WAIT_MS, then
+// get a 503 the web app retries. In tests no start-up runs, so the API is ready from the start.
+const STARTUP_WAIT_MS = 30_000;
+let ready = process.env.NODE_ENV === 'test';
+const readyWaiters = new Set<() => void>();
+function markReady() { ready = true; for (const wake of readyWaiters) wake(); readyWaiters.clear(); }
+function waitUntilReady(timeoutMs: number) {
+  return new Promise<boolean>(resolve => {
+    if (ready) return resolve(true);
+    const wake = () => { clearTimeout(timer); resolve(true); };
+    const timer = setTimeout(() => { readyWaiters.delete(wake); resolve(false); }, timeoutMs);
+    readyWaiters.add(wake);
+  });
+}
+
 const app = express();
 app.disable('x-powered-by');
 // The API runs behind a reverse proxy in deployment. Trust only the explicitly
@@ -90,9 +118,22 @@ app.use(express.json({ limit: '1mb' }));
 // Separate buckets for sign-in (failed attempts only), token refresh, password
 // change and general API traffic. See rateLimits.ts for limits and keying.
 mountRateLimiters(app);
+// 200 only once start-up has finished and the database is connected. The web app calls this to wake the
+// server before a sign-in or punch; Render's health check and uptime monitors can use it too.
 app.get('/health', (_req, res) => {
   const database = mongoose.connection.readyState === 1 ? 'up' : 'down';
-  res.status(database === 'up' ? 200 : 503).json({ status: database === 'up' ? 'ok' : 'degraded', service: 'ae-global-api', database });
+  const status = !ready ? 'starting' : database === 'up' ? 'ok' : 'degraded';
+  res.setHeader('cache-control', 'no-store');
+  if (status !== 'ok') res.setHeader('retry-after', '3');
+  res.status(status === 'ok' ? 200 : 503).json({ status, service: 'ae-global-api', database });
+});
+app.use('/api', (_req, res, next) => {
+  if (ready) return next();
+  void waitUntilReady(STARTUP_WAIT_MS).then(isReady => {
+    if (isReady) return next();
+    res.setHeader('retry-after', '5');
+    res.status(503).json({ error: 'The server is starting. Please try again in a few seconds.', code: 'SERVER_STARTING' });
+  });
 });
 app.use('/api', routes);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
@@ -113,24 +154,28 @@ app.use((error: any, req: express.Request, res: express.Response, _next: express
 });
 
 if (process.env.NODE_ENV !== 'test') {
+  const startedAt = Date.now();
+  const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}; starting up`));
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE') {
+      console.error(`Port ${env.PORT} is already in use. Stop the existing AE Global API process or choose another PORT.`);
+    } else {
+      console.error('AE Global API failed to start:', error);
+    }
+    process.exit(1);
+  });
+  const shutdown = (signal: string) => {
+    console.log(`${signal} received, shutting down gracefully`);
+    server.close(() => { void mongoose.disconnect().finally(() => process.exit(0)); });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
   connectDatabase().then(dropParallelArrayIndexes).then(ensureSingleAdmin).then(ensureEmployeePasswords).then(ensureDefaultOffice).then(() => {
-    const server = app.listen(env.PORT, () => console.log(`AE Global API listening on ${env.PORT}`));
+    markReady();
+    console.log(`AE Global API ready in ${Date.now() - startedAt} ms`);
     startAnnouncementPushTimer();
-    server.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EADDRINUSE') {
-        console.error(`Port ${env.PORT} is already in use. Stop the existing AE Global API process or choose another PORT.`);
-      } else {
-        console.error('AE Global API failed to start:', error);
-      }
-      process.exit(1);
-    });
-    const shutdown = (signal: string) => {
-      console.log(`${signal} received, shutting down gracefully`);
-      server.close(() => { void mongoose.disconnect().finally(() => process.exit(0)); });
-      setTimeout(() => process.exit(1), 10_000).unref();
-    };
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('SIGINT', () => shutdown('SIGINT'));
-  }).catch((error) => { console.error(error); process.exit(1); });
+    void checkAttendanceUniqueIndex();
+  }).catch((error) => { console.error('AE Global API start-up failed:', error); process.exit(1); });
 }
 export default app;

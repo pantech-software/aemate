@@ -102,3 +102,42 @@ describe('fast GPS for punching', () => {
     await expect(result).rejects.toThrow(/Location access is blocked/);
   });
 });
+
+// Walking in from outside: an earlier outdoor reading is sharper than the indoor ones that follow, but it is no
+// longer where the person is. A punch must use where they are now.
+describe('walking into the office', () => {
+  const OUTSIDE = 22.502, INSIDE = 22.5;
+  const emitAt = (accuracy: number, latitude: number) => [...watchers.values()].forEach(watcher => watcher.success(reading(accuracy, latitude)));
+
+  it('the warmed-up fix follows the person even when the newer reading is rougher', async () => {
+    const { readyFix, startGpsWarmup } = await import('./geo');
+    const stop = startGpsWarmup();
+    emitAt(8, OUTSIDE);
+    await vi.advanceTimersByTimeAsync(5_000);
+    emitAt(25, INSIDE);
+    expect(readyFix()).toMatchObject({ latitude: INSIDE, accuracy: 25 });
+    stop();
+  });
+
+  it('a fresh reading replaces an older, sharper one instead of being ignored', async () => {
+    const { getBestLocation, startGpsWarmup } = await import('./geo');
+    const stop = startGpsWarmup();
+    emitAt(8, OUTSIDE);
+    stop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    const result = getBestLocation({ useReadyFix: false });
+    emitAt(40, INSIDE);
+    await vi.advanceTimersByTimeAsync(7_000);
+    await expect(result).resolves.toMatchObject({ latitude: INSIDE, accuracy: 40 });
+  });
+
+  it('a very rough reading does not throw away a sharp one from a moment ago', async () => {
+    const { readyFix, startGpsWarmup } = await import('./geo');
+    const stop = startGpsWarmup();
+    emitAt(10, INSIDE);
+    await vi.advanceTimersByTimeAsync(2_000);
+    emitAt(900, OUTSIDE); // a one-off Wi-Fi/cell estimate
+    expect(readyFix()).toMatchObject({ latitude: INSIDE, accuracy: 10 });
+    stop();
+  });
+});

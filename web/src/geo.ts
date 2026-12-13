@@ -9,7 +9,8 @@
 //    still decides inside/outside and rejects readings that are too rough.
 // 3. Errors are translated into instructions people can act on.
 
-export type Point = { latitude: number; longitude: number; accuracy: number };
+// `mocked`: only from the phone app's own location reading (Android says whether a fake GPS app supplied it).
+export type Point = { latitude: number; longitude: number; accuracy: number; mocked?: boolean };
 type Fix = Point & { at: number };
 
 export class LocationError extends Error {
@@ -56,8 +57,11 @@ const notify = () => listeners.forEach(listener => listener());
 
 function remember(point: Point) {
   const now = Date.now();
-  // Prefer a newer reading unless it is much worse than a recent one.
-  if (!latestFix || now - latestFix.at > 15_000 || point.accuracy <= latestFix.accuracy * 1.5) latestFix = { ...point, at: now };
+  // Where the person is now matters more than the sharpest reading: walking in from outside, the outdoor reading
+  // is sharper than the indoor ones but no longer where they are, and a punch sent with it is rejected as
+  // "outside the office". So a newer reading wins, unless it is a one-off very rough estimate (Wi-Fi/cell)
+  // arriving moments after a good one.
+  if (!latestFix || now - latestFix.at > 10_000 || point.accuracy <= Math.max(latestFix.accuracy * 2, ACCEPTABLE_METERS)) latestFix = { ...point, at: now };
   lastError = null;
   notify();
 }
@@ -113,7 +117,10 @@ export function getBestLocation({ preciseMeters = PRECISE_METERS, acceptableMete
   }
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    let best: Point | null = latestFix && Date.now() - latestFix.at < 60_000 ? { latitude: latestFix.latitude, longitude: latestFix.longitude, accuracy: latestFix.accuracy } : null;
+    // A recent warmed-up reading is only a fallback for when GPS gives nothing new in time: any fresh reading
+    // replaces it, even a rougher one, because the person may have moved since (see remember()).
+    const fallback: Point | null = useReadyFix && latestFix && Date.now() - latestFix.at < 30_000 ? { latitude: latestFix.latitude, longitude: latestFix.longitude, accuracy: latestFix.accuracy } : null;
+    let best: Point | null = null;
     let settled = false;
     const watchIds: number[] = [];
     let failures = 0;
@@ -122,7 +129,8 @@ export function getBestLocation({ preciseMeters = PRECISE_METERS, acceptableMete
       settled = true;
       watchIds.forEach(id => navigator.geolocation.clearWatch(id));
       window.clearTimeout(deadline); window.clearTimeout(relax); window.clearTimeout(settle);
-      if (best) { remember(best); resolve(best); }
+      const chosen = best ?? fallback;
+      if (chosen) { remember(chosen); resolve(chosen); }
       else reject(error ?? new LocationError(message('timeout'), 'timeout'));
     };
     const consider = () => {
@@ -133,7 +141,7 @@ export function getBestLocation({ preciseMeters = PRECISE_METERS, acceptableMete
     const deadline = window.setTimeout(() => finish(), maxWaitMs);
     const relax = window.setTimeout(consider, acceptAfterMs);
     // A rough reading rarely improves by waiting longer: send it and let the server decide.
-    const settle = window.setTimeout(() => { if (best) finish(); }, Math.min(acceptAnyAfterMs, maxWaitMs));
+    const settle = window.setTimeout(() => { if (best ?? fallback) finish(); }, Math.min(acceptAnyAfterMs, maxWaitMs));
     // High-accuracy (GPS) only.
     for (const enableHighAccuracy of [true]) {
       if (settled) break;
@@ -146,11 +154,41 @@ export function getBestLocation({ preciseMeters = PRECISE_METERS, acceptableMete
         },
         error => {
           if (error.code === error.PERMISSION_DENIED) return finish(new LocationError(message('denied'), 'denied'));
-          if (error.code === error.POSITION_UNAVAILABLE && ++failures >= 1 && !best) return finish(new LocationError(message('unavailable'), 'unavailable'));
+          if (error.code === error.POSITION_UNAVAILABLE && ++failures >= 1 && !best && !fallback) return finish(new LocationError(message('unavailable'), 'unavailable'));
         },
         // A position up to 10 s old is fine for "am I at the office" and returns instantly when cached.
         { enableHighAccuracy, maximumAge: 10_000, timeout: maxWaitMs }
       ));
     }
+  });
+}
+
+// ---- reading from the phone app -------------------------------------------
+
+/** True inside a build of the phone app that can read the location itself (see mobile/App.tsx). */
+export function hasNativeLocation() {
+  const page = typeof window !== 'undefined' ? window as any : undefined;
+  return !!page?.AENativeLocation && typeof page?.ReactNativeWebView?.postMessage === 'function';
+}
+
+/**
+ * The position as read by the phone app itself. Unlike the browser's, on Android it says whether the position
+ * comes from a fake GPS app, which the server refuses. Resolves null when the app cannot answer (older app
+ * build, location off, timeout): the caller then uses the browser's position as before.
+ */
+export function nativeLocation(timeoutMs = 15_000): Promise<Point | null> {
+  if (!hasNativeLocation()) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const done = (value: Point | null) => { window.removeEventListener('ae-native-location', onAnswer); window.clearTimeout(timer); resolve(value); };
+    const onAnswer = (event: Event) => {
+      const answer = (event as CustomEvent).detail;
+      if (answer?.id !== id) return;
+      const { latitude, longitude, accuracy } = answer;
+      done(answer.ok && [latitude, longitude, accuracy].every(Number.isFinite) && accuracy > 0 ? { latitude, longitude, accuracy, ...(typeof answer.mocked === 'boolean' ? { mocked: answer.mocked } : {}) } : null);
+    };
+    window.addEventListener('ae-native-location', onAnswer);
+    const timer = window.setTimeout(() => done(null), timeoutMs);
+    (window as any).ReactNativeWebView.postMessage(JSON.stringify({ type: 'location', id }));
   });
 }

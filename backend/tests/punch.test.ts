@@ -40,6 +40,9 @@ beforeEach(() => {
   vi.spyOn(AttendanceEvent, 'create').mockResolvedValue({ id: 'event-1' } as any);
   vi.spyOn(LocationEvent, 'create').mockResolvedValue({} as any);
   vi.spyOn(AuditLog, 'create').mockResolvedValue({} as any);
+  // Defaults: no earlier location readings, no attendance record (tests override these).
+  vi.spyOn(LocationEvent, 'find').mockImplementation((() => query([])) as any);
+  vi.spyOn(Attendance, 'findOne').mockImplementation((() => query(null)) as any);
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -84,6 +87,7 @@ describe('punch in', () => {
 
   it('returns 409 instead of overwriting when the employee already punched in (double tap)', async () => {
     vi.spyOn(Attendance, 'findOneAndUpdate').mockRejectedValue(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
+    vi.spyOn(Attendance, 'findOne').mockImplementation((() => query(null)) as any);
     const result = await post('/api/attendance/punch-in', AT_OFFICE);
     expect(result.status).toBe(409);
     expect(result.body.code).toBe('ALREADY_PUNCHED_IN');
@@ -143,3 +147,62 @@ describe('employee month view', () => {
   });
 });
 
+
+describe('a saved punch is always reported as saved', () => {
+  it('still answers 201 when the history/audit writes after the save fail', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(Attendance, 'findOneAndUpdate').mockResolvedValue(doc({ employeeId: 'AE100', date: businessDate(), punchIn: { timestamp: new Date() } }) as any);
+    vi.spyOn(AttendanceEvent, 'create').mockRejectedValue(new Error('write conflict'));
+    vi.spyOn(AuditLog, 'create').mockRejectedValue(new Error('timeout'));
+    const result = await post('/api/attendance/punch-in', AT_OFFICE);
+    expect(result.status).toBe(201);
+    expect(result.body.punchIn).toBeTruthy();
+  });
+
+  it('a repeated punch-in carries the punch already saved, so the app can show it', async () => {
+    const saved = { employeeId: 'AE100', date: businessDate(), punchIn: { timestamp: new Date('2026-12-14T04:20:00Z') } };
+    vi.spyOn(Attendance, 'findOneAndUpdate').mockRejectedValue(Object.assign(new Error('E11000'), { code: 11000 }));
+    vi.spyOn(Attendance, 'findOne').mockImplementation(((filter: any) => query(filter.date === businessDate() ? saved : null)) as any);
+    const result = await post('/api/attendance/punch-in', AT_OFFICE);
+    expect(result.status).toBe(409);
+    expect(result.body.code).toBe('ALREADY_PUNCHED_IN');
+    expect(result.body.attendance?.punchIn?.timestamp).toBe('2026-12-14T04:20:00.000Z');
+  });
+});
+
+describe('a quick second tap', () => {
+  it('does not punch out straight after punching in', async () => {
+    vi.spyOn(Attendance, 'findOne').mockImplementation((() => query({ _id: 'att-1', employeeId: 'AE100', date: businessDate(), punchIn: { timestamp: new Date(Date.now() - 20_000) } })) as any);
+    const update = vi.spyOn(Attendance, 'findOneAndUpdate');
+    const result = await post('/api/attendance/punch-out', AT_OFFICE);
+    expect(result.status).toBe(409);
+    expect(result.body.code).toBe('PUNCH_OUT_TOO_SOON');
+    expect(result.body.attendance.punchIn).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('allows a punch-out once the short window has passed', async () => {
+    vi.spyOn(Attendance, 'findOne').mockImplementation((() => query({ _id: 'att-1', employeeId: 'AE100', date: businessDate(), punchIn: { timestamp: new Date(Date.now() - 3 * 60_000) } })) as any);
+    vi.spyOn(Attendance, 'findOneAndUpdate').mockResolvedValue(doc({ employeeId: 'AE100' }) as any);
+    expect((await post('/api/attendance/punch-out', AT_OFFICE)).status).toBe(201);
+  });
+});
+
+describe('faked locations', () => {
+  it('refuses a position the phone reports as coming from a fake GPS app, and saves nothing', async () => {
+    const update = vi.spyOn(Attendance, 'findOneAndUpdate');
+    const result = await post('/api/attendance/punch-in', { ...AT_OFFICE, mocked: true });
+    expect(result.status).toBe(422);
+    expect(result.body.code).toBe('MOCK_LOCATION_DETECTED');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('saves the punch but marks replayed coordinates for an admin, without showing the mark to the employee', async () => {
+    vi.spyOn(LocationEvent, 'find').mockImplementation((() => query([{ ...AT_OFFICE, timestamp: new Date(Date.now() - 24 * 60 * 60_000) }])) as any);
+    const update = vi.spyOn(Attendance, 'findOneAndUpdate').mockImplementation((async (_filter: any, change: any) => doc({ employeeId: 'AE100', date: businessDate(), punchIn: change.$set.punchIn })) as any);
+    const result = await post('/api/attendance/punch-in', AT_OFFICE);
+    expect(result.status).toBe(201);
+    expect((update.mock.calls[0] as any[])[1].$set.punchIn.integrityFlags).toEqual(['REUSED_COORDINATES']);
+    expect(result.body.punchIn.integrityFlags).toBeUndefined();
+  });
+});

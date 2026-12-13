@@ -7,8 +7,9 @@ import offerLetterRoutes from './offerLetters.js';
 import { notifySalarySlipPublished, pushReach, sendDueAnnouncementPushes, webPushPublicKey } from './services/push.js';
 import { audit, auditInBackground, requireAdmin, requireAuth, requireEmployee, requireSuperAdmin } from './middleware.js';
 import { rememberedEmployee } from './employeeCache.js';
-import { hashPassword, issueTokens, passwordProblem, verifyPassword, verifyRefreshToken } from './security.js';
+import { hashPassword, issueTokens, passwordNeedsRehash, passwordProblem, verifyPassword, verifyRefreshToken } from './security.js';
 import { businessDate } from './time.js';
+import { assessLocation, normalizeIp } from './services/locationIntegrity.js';
 import { env } from './config/env.js';
 import { verifyGeofence } from './services/geolocation.js';
 import { breakupFields, calculatePayroll, EARNINGS_SPLIT, presentDaysAfterLop, splitGross } from './services/payroll.js';
@@ -100,6 +101,14 @@ async function resolveOffice(employee: any) {
 }
 const caseInsensitive = { locale: 'en', strength: 2 } as const;
 const sessionPayload = (user: any, extra: Record<string, unknown> = {}) => ({ ...issueTokens({ id: String(user._id ?? user.id), loginId: user.loginId, role: user.role, employeeId: user.employeeId, tokenVersion: user.tokenVersion }), role: user.role, loginId: user.loginId, ...(user.employeeId ? { employeeId: user.employeeId } : {}), mustChangePassword: false, ...extra });
+// After a successful sign-in, move a hash made with older parameters to the current ones. Runs after the
+// answer is sent, and only replaces the exact hash that was verified, so a password changed meanwhile is kept.
+function upgradePasswordHashLater(user: any, password: string) {
+  if (!passwordNeedsRehash(user.passwordHash)) return;
+  void hashPassword(password)
+    .then(passwordHash => User.updateOne({ _id: user._id ?? user.id, passwordHash: user.passwordHash }, { $set: { passwordHash } }))
+    .catch(error => console.warn('Could not upgrade a password hash:', error?.message));
+}
 router.post('/auth/admin/login', async (req, res, next) => { try {
   const input = parse(z.object({ loginId: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) }), req.body);
   const admin = await User.findOne({ loginId: input.loginId, role: { $in: ['ADMIN', 'SUPER_ADMIN'] }, status: 'ACTIVE' }).collation(caseInsensitive);
@@ -110,6 +119,7 @@ router.post('/auth/admin/login', async (req, res, next) => { try {
   await User.updateOne({ _id: admin._id ?? admin.id }, { lastLoginAt: new Date() });
   void AuditLog.create({ actor: admin.loginId, actorRole: admin.role, action: 'ADMIN_LOGIN_SUCCESS', target: admin.loginId, ip: req.ip, userAgent: req.get('user-agent') }).catch(() => undefined);
   res.json(sessionPayload(admin));
+  upgradePasswordHashLater(admin, input.password);
 } catch (e) { next(e); } });
 router.post('/auth/employee/login', async (req, res, next) => { try {
   const attempt = employeeLoginSchema.safeParse(req.body);
@@ -119,6 +129,7 @@ router.post('/auth/employee/login', async (req, res, next) => { try {
   if (!employee || !user || employee.status !== 'ACTIVE' || !(await verifyPassword(user.passwordHash, input.password))) return res.status(401).json({ error: 'Incorrect employee ID or password.' });
   await User.updateOne({ _id: user._id ?? user.id }, { lastLoginAt: new Date() });
   res.json(sessionPayload(user, { name: employee.name, faceVerificationStatus: employee.faceVerificationStatus }));
+  upgradePasswordHashLater(user, input.password);
 } catch (e) { next(e); } });
 router.get('/auth/session', requireAuth, async (req, res, next) => { try {
   const [user, employee] = await Promise.all([
@@ -442,17 +453,19 @@ router.patch('/admin/employees/:employeeId', requireAuth, requireAdmin, async (r
 router.delete('/admin/employees/:employeeId', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = paramId(req.params.employeeId); const employee = await Employee.findOne({ employeeId }).lean(); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await audit(req, 'EMPLOYEE_DELETED', employeeId, { biometricDataDeleted: true, attendanceHistoryPreserved: true }); await Promise.all([Employee.deleteOne({ employeeId }), User.deleteOne({ loginId: employeeId, role: 'EMPLOYEE' })]); res.json({ ok: true, employeeId }); } catch (e) { next(e); } });
 router.patch('/admin/employees/:employeeId/status', requireAuth, requireAdmin, async (req, res, next) => { try { const employeeId = paramId(req.params.employeeId); const status = z.enum(['ACTIVE','DISABLED']).parse(req.body.status); const employee = await Employee.findOneAndUpdate({ employeeId }, status === 'DISABLED' ? { $set: { status, leavingDate: new Date(`${businessDate()}T00:00:00Z`) } } : { $set: { status }, $unset: { leavingDate: '' } }, { new: true }); if (!employee) return res.status(404).json({ error: 'Employee not found' }); await User.updateOne({ loginId: employeeId, role: 'EMPLOYEE' }, { $set: { status }, $inc: { tokenVersion: 1 } }); await audit(req, 'EMPLOYEE_STATUS_CHANGED', employeeId, { status }); res.json(employee); } catch (e) { next(e); } });
 router.get('/admin/offices', requireAuth, requireAdmin, async (_req, res, next) => { try { res.json(await Office.find().sort({ createdAt: -1 }).lean()); } catch (e) { next(e); } });
+// The internet address this request came from, so an admin at the office can add the office network in one tap.
+router.get('/admin/network/my-ip', requireAuth, requireAdmin, (req, res) => { res.json({ ip: normalizeIp(req.ip) }); });
 router.post('/admin/offices', requireAuth, requireAdmin, async (req, res, next) => { try { const input = parse(officeSchema, req.body); await Office.updateMany({ status: 'ACTIVE' }, { status: 'INACTIVE' }); const office = await Office.create(input); await audit(req, 'OFFICE_CREATED', office.id); res.status(201).json(office); } catch(e) { next(e); } });
 router.patch('/admin/offices/:officeId', requireAuth, requireAdmin, async (req, res, next) => { try { const input = parse(officeSchema, req.body); await Office.updateMany({ _id: { $ne: req.params.officeId }, status: 'ACTIVE' }, { status: 'INACTIVE' }); const office = await Office.findByIdAndUpdate(req.params.officeId, input, { new: true, runValidators: true }); if (!office) return res.status(404).json({ error: 'Office not found' }); await audit(req, 'OFFICE_UPDATED', office.id); res.json(office); } catch(e) { next(e); } });
 router.get('/offices', requireAuth, async (_req, res, next) => { try { res.json(await Office.find({ status: 'ACTIVE' }).lean()); } catch(e) { next(e); } });
 
 router.get('/employee/me', requireAuth, requireEmployee, async (req, res, next) => { try { res.json(await Employee.findOne({ employeeId: req.auth!.employeeId }).populate('officeId').lean()); } catch(e) { next(e); } });
-router.post('/employee/location/check', requireAuth, requireEmployee, async (req, res, next) => { try { const point = parse(coordinatesSchema, req.body); const employee = await Employee.findOne({ employeeId: req.auth!.employeeId }).lean(); const office = await resolveOffice(employee); if (!validOfficeLocation(office)) return res.status(422).json({ error: 'No valid active office configured' }); const { maxAccuracy, boundaryAllowance } = accuracyLimits(office, point.device); const result = verifyGeofence(point, { latitude: office.latitude, longitude: office.longitude, radiusMeters: Math.max(office.radiusMeters, 20) }, maxAccuracy, boundaryAllowance); await LocationEvent.create({ employeeId: req.auth!.employeeId, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, distanceFromOffice: result.distanceFromOffice, locationVerified: result.locationVerified, officeId: office._id, source: 'LOCATION_CHECK' }); res.json({ office: { id: office._id.toString(), name: office.name, locationLabel: office.locationLabel }, officeName: office.name, locationLabel: office.locationLabel, distanceMeters: result.distanceFromOffice, allowedRadiusMeters: Math.max(office.radiusMeters, 20), accuracy: point.accuracy, accuracyMeters: point.accuracy, insideOffice: result.locationVerified, ...result, maxAccuracyMeters: maxAccuracy }); } catch(e) { next(e); } });
+router.post('/employee/location/check', requireAuth, requireEmployee, async (req, res, next) => { try { const point = parse(coordinatesSchema, req.body); if (point.mocked) return res.status(422).json({ error: MOCK_LOCATION_MESSAGE, code: 'MOCK_LOCATION_DETECTED' }); const employee = await Employee.findOne({ employeeId: req.auth!.employeeId }).lean(); const office = await resolveOffice(employee); if (!validOfficeLocation(office)) return res.status(422).json({ error: 'No valid active office configured' }); const { maxAccuracy, boundaryAllowance } = accuracyLimits(office, point.device); const result = verifyGeofence(point, { latitude: office.latitude, longitude: office.longitude, radiusMeters: Math.max(office.radiusMeters, 20) }, maxAccuracy, boundaryAllowance); await LocationEvent.create({ employeeId: req.auth!.employeeId, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, distanceFromOffice: result.distanceFromOffice, locationVerified: result.locationVerified, officeId: office._id, source: 'LOCATION_CHECK' }); res.json({ office: { id: office._id.toString(), name: office.name, locationLabel: office.locationLabel }, officeName: office.name, locationLabel: office.locationLabel, distanceMeters: result.distanceFromOffice, allowedRadiusMeters: Math.max(office.radiusMeters, 20), accuracy: point.accuracy, accuracyMeters: point.accuracy, insideOffice: result.locationVerified, ...result, maxAccuracyMeters: maxAccuracy }); } catch(e) { next(e); } });
 
 
 
 // Employees see their attendance without any record of admin corrections.
-const stripPunch = (punch: any) => { if (!punch) return punch; const { manuallyAdjusted, adjustedBy, adjustedAt, verificationMode, ...rest } = punch; return rest; };
+const stripPunch = (punch: any) => { if (!punch) return punch; const { manuallyAdjusted, adjustedBy, adjustedAt, verificationMode, integrityFlags, ...rest } = punch; return rest; };
 const forEmployee = (row: any) => { if (!row) return row; const { manuallyAdjusted, statusOverridden, lastAdjustedBy, lastAdjustedAt, ...rest } = row; return { ...rest, punchIn: stripPunch(rest.punchIn), punchOut: stripPunch(rest.punchOut) }; };
 // Every day of a month for the signed-in employee — including absent days, leave, holidays and weekly offs —
 // using the same calculation as the admin report and payroll.
@@ -549,8 +562,18 @@ const accuracyLimits = (office: any, device?: string) => {
   const laptop = Math.max(phone, office.laptopMaxGpsAccuracyMeters ?? 500);
   return device === 'desktop' ? { maxAccuracy: laptop, boundaryAllowance: phone } : { maxAccuracy: phone, boundaryAllowance: Number.POSITIVE_INFINITY };
 };
+const MOCK_LOCATION_MESSAGE = 'This phone reports that its location comes from a fake GPS app. Turn off mock locations (Settings > Developer options) and try again.';
+// A punch-out this soon after the punch-in is almost always a second tap on the button (it turns from Punch in to
+// Punch out as soon as the first tap is saved), not someone leaving.
+export const MIN_PUNCH_OUT_GAP_MS = 2 * 60_000;
+const minutesText = (ms: number) => { const minutes = Math.max(1, Math.round(ms / 60_000)); return `${minutes} minute${minutes === 1 ? '' : 's'}`; };
 const punchHandler = (type: 'PUNCH_IN' | 'PUNCH_OUT') => async (req: any, res: any, next: any) => { try {
   const point = parse(coordinatesSchema, req.body);
+  // The phone itself says the position is fake: refuse it (see services/locationIntegrity.ts).
+  if (point.mocked) {
+    void AuditLog.create({ actor: req.auth!.loginId, actorRole: req.auth!.role, action: `${type}_MOCK_LOCATION_REFUSED`, target: req.auth!.employeeId, ip: req.ip, userAgent: req.get('user-agent') }).catch(() => undefined);
+    return res.status(422).json({ error: MOCK_LOCATION_MESSAGE, code: 'MOCK_LOCATION_DETECTED' });
+  }
   const employee = await Employee.findOne({ employeeId: req.auth!.employeeId }).lean();
   if (!employee || employee.status !== 'ACTIVE') return res.status(403).json({ error: 'Your employee account is not active. Please contact admin.' });
   const office = await resolveOffice(employee);
@@ -564,29 +587,39 @@ const punchHandler = (type: 'PUNCH_IN' | 'PUNCH_OUT') => async (req: any, res: a
   const timestamp = new Date();
   const date = businessDate(timestamp);
   const employeeId = employee.employeeId;
-  const payload = { timestamp, locationName: office.locationLabel || office.name, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, distanceFromOffice: geo.distanceFromOffice, officeId: office._id, locationVerified: true, verificationMode: 'LOCATION', device: point.device ?? 'mobile' };
+  // Signs of a faked location that are not proof: kept on the punch for admins to review.
+  const previousReadings = await LocationEvent.find({ employeeId, timestamp: { $gte: new Date(timestamp.getTime() - 45 * 24 * 60 * 60_000) } }).sort({ timestamp: -1 }).limit(300).select('latitude longitude timestamp').lean().catch(() => []);
+  const integrityFlags = assessLocation({ point, now: timestamp, previous: previousReadings as any[], ip: req.ip, officeIps: (office as any).networkIps });
+  const payload = { timestamp, locationName: office.locationLabel || office.name, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, distanceFromOffice: geo.distanceFromOffice, officeId: office._id, locationVerified: true, verificationMode: 'LOCATION', device: point.device ?? 'mobile', ...(integrityFlags.length ? { integrityFlags } : {}) };
   let attendance: any;
   if (type === 'PUNCH_IN') {
     try {
       attendance = await Attendance.findOneAndUpdate({ employeeId, date, punchIn: { $exists: false } }, { $set: { punchIn: payload, status: punchInStatus(timestamp) } }, { upsert: true, new: true });
     } catch (error: any) {
-      if (error?.code === 11000) return res.status(409).json({ error: 'You have already punched in today.', code: 'ALREADY_PUNCHED_IN' });
+      // Already punched in (a double tap, a second device, or a retry after the first answer was lost): say so,
+      // with the saved punch, so the app shows it instead of leaving the person unsure whether it was recorded.
+      if (error?.code === 11000) return res.status(409).json({ error: 'You have already punched in today.', code: 'ALREADY_PUNCHED_IN', attendance: forEmployee(await Attendance.findOne({ employeeId, date }).lean().catch(() => null)) });
       throw error;
     }
   } else {
-    const existing = await Attendance.findOne({ employeeId, date }).lean();
+    const existing: any = await Attendance.findOne({ employeeId, date }).lean();
     if (!existing?.punchIn) return res.status(409).json({ error: 'You have not punched in today, so you cannot punch out.', code: 'NOT_PUNCHED_IN' });
-    if (existing.punchOut) return res.status(409).json({ error: 'You have already punched out today.', code: 'ALREADY_PUNCHED_OUT' });
-    const totalWorkingMinutes = Math.max(0, Math.round((timestamp.getTime() - new Date(existing.punchIn.timestamp).getTime()) / 60000));
+    if (existing.punchOut) return res.status(409).json({ error: 'You have already punched out today.', code: 'ALREADY_PUNCHED_OUT', attendance: forEmployee(existing) });
+    const sincePunchIn = timestamp.getTime() - new Date(existing.punchIn.timestamp).getTime();
+    if (sincePunchIn < MIN_PUNCH_OUT_GAP_MS) return res.status(409).json({ error: `You punched in only ${minutesText(sincePunchIn)} ago, so this punch out was not recorded (it looked like a second tap). If you are leaving, try again in a couple of minutes.`, code: 'PUNCH_OUT_TOO_SOON', attendance: forEmployee(existing) });
+    const totalWorkingMinutes = Math.max(0, Math.round(sincePunchIn / 60000));
     attendance = await Attendance.findOneAndUpdate({ _id: existing._id, punchOut: null }, { $set: { punchOut: payload, totalWorkingMinutes } }, { new: true });
-    if (!attendance) return res.status(409).json({ error: 'You have already punched out today.', code: 'ALREADY_PUNCHED_OUT' });
+    if (!attendance) return res.status(409).json({ error: 'You have already punched out today.', code: 'ALREADY_PUNCHED_OUT', attendance: forEmployee(await Attendance.findOne({ _id: existing._id }).lean().catch(() => null)) });
   }
-  // The punch itself is saved above; the history/audit records are written in parallel to keep the response fast.
-  await Promise.all([
+  // The punch is saved above. The history and audit rows are secondary: if one of them fails, the employee must
+  // still be told the punch was recorded (an error here made people think it was lost and tap again), so a
+  // failure is logged for follow-up instead of being returned.
+  const sideWrites = await Promise.allSettled([
     AttendanceEvent.create({ employeeId, type, timestamp, payload }),
     LocationEvent.create({ employeeId, timestamp, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, distanceFromOffice: geo.distanceFromOffice, locationVerified: true, officeId: office._id, source: type }),
-    audit(req, type === 'PUNCH_IN' ? 'PUNCH_IN_SUCCESS' : 'PUNCH_OUT_SUCCESS', employeeId, { distanceMeters: location.distanceMeters, accuracyMeters: location.accuracyMeters })
+    audit(req, type === 'PUNCH_IN' ? 'PUNCH_IN_SUCCESS' : 'PUNCH_OUT_SUCCESS', employeeId, { distanceMeters: location.distanceMeters, accuracyMeters: location.accuracyMeters, ...(integrityFlags.length ? { integrityFlags } : {}) })
   ]);
+  for (const outcome of sideWrites) if (outcome.status === 'rejected') console.error('[PUNCH_HISTORY_WRITE_FAILED]', JSON.stringify({ requestId: req.id, employeeId, type, date, message: (outcome.reason as Error)?.message }));
   res.status(201).json({ ...forEmployee(attendance.toObject()), verification: 'LOCATION', location });
 } catch (e) { next(e); } };
 router.post(['/attendance/punch-in', '/employee/attendance/PUNCH_IN'], requireAuth, requireEmployee, punchHandler('PUNCH_IN'));
