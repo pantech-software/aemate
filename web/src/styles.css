@@ -375,8 +375,18 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparen
   .toolbar label.grow + .toolbar-buttons { grid-column: 1 / -1; }
   .responsive-table td:first-child::before, .responsive-table td.cell-badge::before, .responsive-table td[data-label=""]::before, .responsive-table td[data-label="Actions"]::before { content: none; }
   .responsive-table tr { position: relative; }
-  .responsive-table tr:has(> .cell-badge) > td:first-child { padding-right: 120px; min-height: 24px; }
-  .responsive-table td.cell-badge { position: absolute; top: 14px; right: 14px; max-width: 115px; justify-items: end; text-align: right; }
+  /* Cards with a status badge: the heading and the badge share the first line and the badge wraps under the
+     heading when both do not fit, so long labels ("Absent · punched in late") never run off the card.
+     The fields follow three to a row, always starting on a new line. */
+  .responsive-table tr:has(> .cell-badge) { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 12px; row-gap: 0; }
+  .responsive-table tr:has(> .cell-badge)::after { content: ''; order: 2; flex: 0 0 100%; height: 0; }
+  .responsive-table tr:has(> .cell-badge) > td { order: 3; flex: 1 1 calc((100% - 24px) / 3); max-width: calc((100% - 24px) / 3); margin-top: 10px; }
+  /* The heading keeps whole words (a long name pushes the badge to the next line instead of splitting). */
+  .responsive-table tr:has(> .cell-badge) > td:first-child { order: 0; flex: 1 1 9em; min-width: auto; max-width: 100%; overflow-wrap: break-word; margin-top: 0; min-height: 24px; }
+  .responsive-table tr:has(> .cell-badge) > td.cell-badge { order: 1; flex: 0 1 auto; max-width: 100%; margin: 0 0 0 auto; justify-items: end; text-align: right; }
+  .responsive-table tr:has(> .cell-badge) > td.cell-wide, .responsive-table tr:has(> .cell-badge) > td[data-label=""], .responsive-table tr:has(> .cell-badge) > td[data-label="Actions"] { flex-basis: 100%; max-width: 100%; }
+  .responsive-table tr:has(> .cell-badge) > td.cell-correct { margin: 0; }
+  .responsive-table td.cell-badge .tag { white-space: normal; max-width: 100%; line-height: 1.3; text-align: center; }
   .responsive-table td.cell-wide { grid-column: 1 / -1; }
   .responsive-table td[data-label=""], .responsive-table td[data-label="Actions"] { grid-column: 1 / -1; }
   .responsive-table td[data-label=""]:empty { display: none; }
@@ -1103,3 +1113,47 @@ a.button:hover { border-color: var(--brand); }
 .file-drop-text { font-weight: 400; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
 .file-drop.has-file .file-drop-text { color: var(--text); }
 .file-problem { color: var(--bad); margin-top: -4px; }
+
+/* ---- Small phones (≤ 480px, down to 320px) ----
+   Nothing may be wider than the screen: long words wrap, tiles shrink, fixed-size rows give way. */
+body { overflow-x: clip; }
+.metric-grid > div, .punch-times > div, .stat { min-width: 0; }
+.metric-grid strong, .punch-times strong, .stat strong { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .content { padding-left: 12px; padding-right: 12px; }
+  .card { padding: 16px 14px; }
+  /* Eight summary tiles: two to a row so values like "162h 30m" fit. */
+  .metric-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .metric-grid.cols-4 > div { padding: 10px 12px; }
+  .metric-grid.cols-4 span { font-size: 11.5px; }
+  .metric-grid.cols-4 strong { font-size: 17px; }
+  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .punch-card { padding: 18px 14px; gap: 16px; }
+  .punch-times { gap: 8px; }
+  .punch-times > div { padding: 10px; }
+  .punch-times span { font-size: 11px; }
+  .punch-times strong { font-size: 15px; }
+  .responsive-table tr { padding: 12px; gap: 8px 10px; }
+  .responsive-table tr:has(> .cell-badge) { column-gap: 10px; row-gap: 0; }
+  .responsive-table tr:has(> .cell-badge) > td { flex-basis: calc((100% - 20px) / 3); max-width: calc((100% - 20px) / 3); }
+  .responsive-table tr:has(> .cell-badge) > td:first-child { flex-basis: 8em; max-width: 100%; }
+  .responsive-table tr:has(> .cell-badge) > td.cell-badge { max-width: 100%; }
+  .responsive-table tr:has(> .cell-badge) > td.cell-wide, .responsive-table tr:has(> .cell-badge) > td[data-label=""], .responsive-table tr:has(> .cell-badge) > td[data-label="Actions"] { max-width: 100%; }
+  .responsive-table td { font-size: 13.5px; }
+  .responsive-table td::before { font-size: 10px; letter-spacing: .03em; }
+  .day-list li { flex-wrap: wrap; }
+  .day-list-right { margin-left: auto; }
+  .confirm-actions { grid-template-columns: 1fr; }
+  .status-tabs button { font-size: 12px; }
+}
+@media (max-width: 360px) {
+  .content { padding-left: 8px; padding-right: 8px; }
+  .card { padding: 14px 12px; }
+  .topbar { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .logo-words { font-size: 11px; }
+  .responsive-table tr { padding: 11px 10px; }
+  .responsive-table td { font-size: 13px; }
+  .punch-times strong { font-size: 14px; }
+  .metric-grid.cols-4 strong { font-size: 16px; }
+}
